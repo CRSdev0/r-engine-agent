@@ -1,0 +1,97 @@
+{
+	"tops": [
+		"ReplicatedStorage"
+	],
+	"all": [],
+	"at": {
+		"ReplicatedStorage/PartE": [
+			"Anchored",
+			"CFrame",
+			"CollisionGroup",
+			"Color",
+			"Material",
+			"Size",
+			"Transparency"
+		],
+		"ReplicatedStorage/PartBC": [
+			"BrickColor"
+		],
+		"ReplicatedStorage/PartPhysDefault": [
+			"CustomPhysicalProperties"
+		],
+		"ReplicatedStorage/LabelE": [
+			"AnchorPoint",
+			"Position",
+			"Size",
+			"Text",
+			"TextXAlignment",
+			"ZIndex"
+		],
+		"ReplicatedStorage/LabelFontE": [
+			"FontFace"
+		],
+		"ReplicatedStorage/PadE": [
+			"PaddingLeft",
+			"PaddingTop"
+		],
+		"ReplicatedStorage/PE": [
+			"Color",
+			"Lifetime",
+			"Rate",
+			"Size",
+			"Texture"
+		],
+		"ReplicatedStorage/ImgE": [
+			"Image",
+			"SliceCenter"
+		],
+		"ReplicatedStorage/ImgContentUri": [
+			"ImageContent"
+		],
+		"ReplicatedStorage/ImgContentImplicit": [
+			"ImageContent"
+		],
+		"ReplicatedStorage/NumE": [
+			"Value"
+		],
+		"ReplicatedStorage/IntE": [
+			"Value"
+		],
+		"ReplicatedStorage/BCE": [
+			"Value"
+		],
+		"ReplicatedStorage/CFE": [
+			"Value"
+		],
+		"ReplicatedStorage/RayE": [
+			"Value"
+		],
+		"ReplicatedStorage/V3E": [
+			"Value"
+		],
+		"ReplicatedStorage/EnumItemE": [
+			"Material"
+		],
+		"ReplicatedStorage/EnumItemWrong": [
+			"Material"
+		],
+		"ReplicatedStorage/CapsE": [
+			"Capabilities"
+		],
+		"ReplicatedStorage/SrcE": [
+			"Source"
+		],
+		"ReplicatedStorage/SrcI": [
+			"Source"
+		],
+		"ReplicatedStorage/MisIntI32": [
+			"Value"
+		],
+		"ReplicatedStorage/MisNumF32": [
+			"Value"
+		],
+		"ReplicatedStorage/MisColorU8": [
+			"Color"
+		]
+	}
+}

@@ -1,0 +1,117 @@
+Lighting Lighting
+Lighting .Ambient = Color3(0.20000000298023224,0.20000000298023224,0.20000000298023224)
+Lighting .Brightness = 3
+Lighting .ClockTime = 14.5
+Lighting .GlobalShadows = false
+Players Players
+Players .CharacterAutoLoads = false
+Players .MaxPlayers = 10
+Players .RespawnTime = 3
+ReplicatedFirst ReplicatedFirst
+ReplicatedFirst #tags = rf
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/BoolI BoolValue
+ReplicatedStorage/BoolI .Value = true
+ReplicatedStorage/C3I Color3Value
+ReplicatedStorage/C3I .Value = Color3(0.5,0.25,1)
+ReplicatedStorage/CFI CFrameValue
+ReplicatedStorage/CFI .Value = CFrame(1,2,3,0,-1,0,1,0,0,0,0,1)
+ReplicatedStorage/DecalI Decal
+ReplicatedStorage/DecalI .Face = Enum.NormalId.Top
+ReplicatedStorage/Empty Folder
+ReplicatedStorage/ImgI ImageLabel
+ReplicatedStorage/ImgI .ImageColor3 = Color3(0,1,0)
+ReplicatedStorage/ImgI .ScaleType = Enum.ScaleType.Slice
+ReplicatedStorage/IntBig IntValue
+ReplicatedStorage/IntBig .Value = 9007199254740992
+ReplicatedStorage/IntF IntValue
+ReplicatedStorage/IntF .Value = 2
+ReplicatedStorage/IntN IntValue
+ReplicatedStorage/IntN .Value = -2
+ReplicatedStorage/LabelFont TextLabel
+ReplicatedStorage/LabelFont .FontFace = Font("rbxasset://fonts/families/GothamSSm.json",Enum.FontWeight.Bold,Enum.FontStyle.Italic)
+ReplicatedStorage/LabelFontFace TextLabel
+ReplicatedStorage/LabelFontFace .FontFace = Font("rbxasset://fonts/families/GothamSSm.json",Enum.FontWeight.Bold,Enum.FontStyle.Italic)
+ReplicatedStorage/LabelI TextLabel
+ReplicatedStorage/LabelI .AnchorPoint = Vector2(0.5,0.25)
+ReplicatedStorage/LabelI .BackgroundColor3 = Color3(0.10000000149011612,0.20000000298023224,0.30000001192092896)
+ReplicatedStorage/LabelI .BackgroundTransparency = 1
+ReplicatedStorage/LabelI .LayoutOrder = -7
+ReplicatedStorage/LabelI .RichText = true
+ReplicatedStorage/LabelI .Rotation = 45
+ReplicatedStorage/LabelI .Text = "hi"
+ReplicatedStorage/LabelI .TextColor3 = Color3(2,-1,0.5)
+ReplicatedStorage/LabelI .TextSize = 18.5
+ReplicatedStorage/LabelI .TextXAlignment = Enum.TextXAlignment.Left
+ReplicatedStorage/LabelI .Visible = false
+ReplicatedStorage/LabelI .ZIndex = 3
+ReplicatedStorage/ModelI Model
+ReplicatedStorage/ModelI .ModelStreamingMode = Enum.ModelStreamingMode.Atomic
+ReplicatedStorage/NumI NumberValue
+ReplicatedStorage/NumI .Value = 0.10000000000000001
+ReplicatedStorage/PartC Part
+ReplicatedStorage/PartC .Color = Color3(1,0,0.30196079611778259)
+ReplicatedStorage/PartCF Part
+ReplicatedStorage/PartCF .CFrame = CFrame(0,0,0,2,0,0,0,2,0,0,0,2)
+ReplicatedStorage/PartColors Part
+ReplicatedStorage/PartColors .Color = Color3(1,0,0)
+ReplicatedStorage/PartI Part
+ReplicatedStorage/PartI .Anchored = true
+ReplicatedStorage/PartI .CFrame = CFrame(1,2,3,0,-1,0,1,0,0,0,0,1)
+ReplicatedStorage/PartI .CastShadow = false
+ReplicatedStorage/PartI .CollisionGroup = "G"
+ReplicatedStorage/PartI .Color = Color3(1,0,0.50196081399917603)
+ReplicatedStorage/PartI .Locked = true
+ReplicatedStorage/PartI .Massless = true
+ReplicatedStorage/PartI .Material = Enum.Material.Neon
+ReplicatedStorage/PartI .Reflectance = 0.25
+ReplicatedStorage/PartI .Shape = Enum.PartType.Ball
+ReplicatedStorage/PartI .Size = Vector3(1,2,3)
+ReplicatedStorage/PartI .Transparency = 0.10000000149011612
+ReplicatedStorage/PartLower Part
+ReplicatedStorage/PartPos Part
+ReplicatedStorage/PartPosCF Part
+ReplicatedStorage/PartPosCF .CFrame = CFrame(1,2,3,1,0,0,0,1,0,0,0,1)
+ReplicatedStorage/PartSizes Part
+ReplicatedStorage/PartSizes .Size = Vector3(1,2,3)
+ReplicatedStorage/ScriptI Script
+ReplicatedStorage/ScriptI .Disabled = true
+ReplicatedStorage/ScriptI .RunContext = Enum.RunContext.Server
+ReplicatedStorage/SoundI Sound
+ReplicatedStorage/SoundI .Looped = true
+ReplicatedStorage/SoundI .PlaybackSpeed = 1.5
+ReplicatedStorage/SoundI .Volume = 0.75
+ReplicatedStorage/StrI StringValue
+ReplicatedStorage/StrI .Value = "x\ny"
+ReplicatedStorage/TagsEmpty Folder
+ReplicatedStorage/TagsI Folder
+ReplicatedStorage/TagsI #tags = a,b
+ReplicatedStorage/V3I Vector3Value
+ReplicatedStorage/V3I .Value = Vector3(1,2,3)
+ReplicatedStorage/ZBig TextLabel
+ReplicatedStorage/ZBig .LayoutOrder = -2147483648
+ReplicatedStorage/ZBig .ZIndex = 2147483647
+ReplicatedStorage/ZNaNish TextLabel
+ReplicatedStorage/ZNaNish .ZIndex = 2
+ServerScriptService ServerScriptService
+SoundService SoundService
+SoundService .AmbientReverb = Enum.ReverbType.Cave
+SoundService .RespectFilteringEnabled = true
+StarterGui StarterGui
+StarterGui .ResetPlayerGuiOnSpawn = false
+StarterGui .ScreenOrientation = Enum.ScreenOrientation.Portrait
+StarterPlayer StarterPlayer
+StarterPlayer .CameraMaxZoomDistance = 50
+StarterPlayer .CharacterWalkSpeed = 20
+StarterPlayer .DevComputerMovementMode = Enum.DevComputerMovementMode.KeyboardMouse
+StarterPlayer/StarterPlayerScripts StarterPlayerScripts
+StarterPlayer/StarterPlayerScripts #tags = sps
+TextChatService TextChatService
+TextChatService .ChatVersion = Enum.ChatVersion.TextChatService
+Workspace Workspace
+Workspace .FallenPartsDestroyHeight = -100
+Workspace .Gravity = 100
+Workspace .StreamingEnabled = true
+Workspace/Terrain Terrain
+Workspace/Terrain .WaterColor = Color3(0,0,1)
+Workspace/Terrain .WaterTransparency = 0.5

@@ -1,0 +1,10 @@
+<roblox version="4">
+	<Item class="Workspace" referent="Workspace"><Properties>
+		<string name="Name">Workspace</string>
+		<bool name="StreamingEnabled">true</bool>
+	</Properties></Item>
+	<Item class="StarterPlayer" referent="StarterPlayer"><Properties>
+		<string name="Name">StarterPlayer</string>
+		<bool name="LoadCharacterAppearance">false</bool>
+	</Properties></Item>
+</roblox>

@@ -1,0 +1,201 @@
+# Topic: tables hash light userdata by its place in the program, not its address
+#
+# What it does: a light userdata key whose address lies inside the module the VM is linked into (a static: mlua and the
+# engine key registry entries by the addresses of statics) hashes by its offset from the module's base, found once from
+# the module's headers (Windows: the PE image; Linux: its program headers); any other light userdata key hashes by an id
+# handed out the first time it is a key, from a per-thread map (04's ids; 65,536 a thread, then by address). A static's
+# address moves with the image base (ASLR), so the registry's slots, the order the collector marked it in and the work of
+# each collector step differed between two copies of one build, and with them when a step came due; with it a run and
+# its replay take every step at the same point. R_ENGINE_HASH_SEED offsets these hashes too; R_ENGINE_HASH_ADDRESS=1 hashes by
+# address as upstream does.
+#
+# Why upstream lacks it: hashing by address is cheaper, and a game never depends on the collector's pace being
+# reproducible.
+
+diff --git a/luau/VM/src/ltable.cpp b/luau/VM/src/ltable.cpp
+index 08579d1..1778420 100644
+--- a/luau/VM/src/ltable.cpp
++++ b/luau/VM/src/ltable.cpp
+@@ -37,6 +37,9 @@
+ 
+ #include <string.h>
+ 
++#include <atomic>
++#include <mutex>
++
+ // Set this to 1 to change the hash function to something different (and possibly trivial). Useful
+ // for checking if a Lua program's behavior depends on the hash function.
+ #define ALT_HASH_FUNCTION (0)
+@@ -150,6 +153,24 @@ struct HashIds
+         capacity = newcap;
+     }
+ 
++    // the id of o, 0 when it has none
++    unsigned int find(const void* o) const
++    {
++        if (!capacity)
++            return 0;
++        size_t mask = capacity - 1;
++        size_t idx = hashptr(o) & mask;
++        for (;;)
++        {
++            const void* k = slots[idx].key;
++            if (k == o)
++                return slots[idx].id;
++            if (!k)
++                return 0;
++            idx = (idx + 1) & mask;
++        }
++    }
++
+     unsigned int find_or_insert(const void* o, bool& inserted)
+     {
+         if (capacity)
+@@ -254,6 +275,120 @@ static LuaNode* hashuserdata(const LuaTable* t, Udata* u)
+     return hashpow2(t, mixid(ids[2] * 0x9e3779b1u));
+ }
+ 
++// A light userdata key hashes by what it points at, not by where the program was loaded: mlua and the engine key the registry by the
++// addresses of statics, which move with the image base (ASLR), so the registry's slots, the order the collector marks it in, the work
++// of each of its steps and so GCthreshold differed between two runs of one build. An address inside the module the VM is linked into
++// hashes by its offset from the module's base, the same in every run of one build; any other address by an id handed out the first
++// time it is a key, as an object's is (up to LIGHTUD_IDS a thread; past that, by address). R_ENGINE_HASH_SEED offsets both;
++// R_ENGINE_HASH_ADDRESS=1 hashes by address, as stock Luau does.
++struct LightudHash
++{
++    uintptr_t base; // the module: an address in [base, base + size) hashes by its offset (size 0 under R_ENGINE_HASH_ADDRESS)
++    uintptr_t size;
++    unsigned int seed;
++    bool byaddress;
++};
++
++#if defined(_WIN32)
++extern "C" char __ImageBase;
++
++static void findmodule(LightudHash& h)
++{
++    // the PE headers of the module this file is linked into: e_lfanew at 0x3c, then the PE signature, the 20-byte file header and the
++    // optional header, whose SizeOfImage is at 56 in both PE32 and PE32+
++    const unsigned char* base = reinterpret_cast<const unsigned char*>(&__ImageBase);
++    int32_t lfanew;
++    memcpy(&lfanew, base + 0x3c, sizeof(lfanew));
++    uint32_t size;
++    memcpy(&size, base + lfanew + 4 + 20 + 56, sizeof(size));
++    h.base = uintptr_t(base);
++    h.size = size;
++}
++#elif defined(__linux__)
++#include <link.h>
++
++static int findphdr(struct dl_phdr_info* info, size_t, void* data)
++{
++    LightudHash& h = *static_cast<LightudHash*>(data);
++    uintptr_t anchor = uintptr_t(&luaH_dummynode);
++    uintptr_t lo = UINTPTR_MAX, hi = 0;
++    for (int i = 0; i < info->dlpi_phnum; ++i)
++    {
++        const ElfW(Phdr)& ph = info->dlpi_phdr[i];
++        if (ph.p_type != PT_LOAD)
++            continue;
++        uintptr_t start = info->dlpi_addr + ph.p_vaddr;
++        lo = start < lo ? start : lo;
++        hi = start + ph.p_memsz > hi ? start + ph.p_memsz : hi;
++    }
++    if (lo <= anchor && anchor < hi)
++    {
++        h.base = lo;
++        h.size = hi - lo;
++        return 1;
++    }
++    return 0;
++}
++
++static void findmodule(LightudHash& h)
++{
++    dl_iterate_phdr(findphdr, &h);
++}
++#else
++static void findmodule(LightudHash&)
++{
++    // (no module range here: every light userdata key takes an id)
++}
++#endif
++
++// (filled at the first light userdata key and read with one load after that: a function's own static would cost MSVC a
++// thread-local read on every key)
++static LightudHash lightud;
++static std::atomic<bool> lightudready;
++
++static LUAU_NOINLINE const LightudHash& lightudinit()
++{
++    static std::once_flag once;
++    std::call_once(once, []
++    {
++        lightud.byaddress = getenv("R_ENGINE_HASH_ADDRESS") != nullptr;
++        lightud.seed = getenv("R_ENGINE_HASH_SEED") ? unsigned(atoi(getenv("R_ENGINE_HASH_SEED"))) * 0x2545f491u : 0u;
++        if (!lightud.byaddress)
++            findmodule(lightud);
++        lightudready.store(true, std::memory_order_release);
++    });
++    return lightud;
++}
++
++static const size_t LIGHTUD_IDS = 1 << 16;
++static thread_local HashIds lightudids;
++
++static LUAU_NOINLINE LuaNode* hashlightudoutside(const LuaTable* t, const void* p, const LightudHash& h)
++{
++    if (h.byaddress)
++        return hashpointer(t, p);
++    unsigned int id = lightudids.find(p);
++    if (id == 0)
++    {
++        if (lightudids.count >= LIGHTUD_IDS)
++            return hashpointer(t, p);
++        bool inserted = false;
++        id = lightudids.find_or_insert(p, inserted);
++        if (lightudids.capacity == 0)
++            return hashpointer(t, p); // (out of memory: no id was kept)
++    }
++    return hashpow2(t, mixid((id ^ 0x5bd1e995u) * 0x9e3779b1u));
++}
++
++static LuaNode* hashlightud(const LuaTable* t, const void* p)
++{
++    const LightudHash& h = LUAU_LIKELY(lightudready.load(std::memory_order_acquire)) ? lightud : lightudinit();
++    uintptr_t offset = uintptr_t(p) - h.base;
++    if (LUAU_LIKELY(offset < h.size))
++        return hashpointer(t, reinterpret_cast<const void*>(offset + h.seed));
++    return hashlightudoutside(t, p, h);
++}
++
+ static LuaNode* hashnum(const LuaTable* t, double n)
+ {
+     static_assert(sizeof(double) == sizeof(unsigned int) * 2, "expected a 8-byte double");
+@@ -360,7 +495,7 @@ static LuaNode* mainposition(const LuaTable* t, const TValue* key)
+     case LUA_TBOOLEAN:
+         return hashboolean(t, bvalue(key));
+     case LUA_TLIGHTUSERDATA:
+-        return hashpointer(t, pvalue(key));
++        return hashlightud(t, pvalue(key));
+     case LUA_TUSERDATA:
+         return hashuserdata(t, uvalue(key));
+     default:
+@@ -383,7 +518,7 @@ LUAU_FORCEINLINE LuaNode* mainpositiontagged<LUA_TBOOLEAN>(const LuaTable* t, in
+ template<>
+ LUAU_FORCEINLINE LuaNode* mainpositiontagged<LUA_TLIGHTUSERDATA>(const LuaTable* t, void* key)
+ {
+-    return hashpointer(t, key);
++    return hashlightud(t, key);
+ }
+ 
+ template<>
+@@ -1274,7 +1409,7 @@ const TValue* luaH_getstr(LuaTable* t, TString* key)
+ */
+ const TValue* luaH_getp(LuaTable* t, void* key, int tag)
+ {
+-    LuaNode* n = hashpointer(t, key);
++    LuaNode* n = hashlightud(t, key);
+     for (;;)
+     { // check whether `key' is somewhere in the chain
+         const TKey* nk = gkey(n);

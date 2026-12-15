@@ -1,0 +1,32 @@
+{
+	"client": "0.750.0.7502041",
+	"source": "https://clientsettingscdn.roblox.com/v2/settings/application/PCDesktopClient",
+	"fetched": "2026-12-11",
+	"luau": "0.750",
+	"flags": {
+		"DFFlagLuauGcHeapShrinkFix": true,
+		"DFFlagLuauOptimizeStringGsub": true,
+		"DFFlagLuauOptimizeStringSplit": true,
+		"FFlagDebugCodegenOptSize": false,
+		"FFlagLuauBufferCage": true,
+		"FFlagLuauCodegenExitSyncExpectedTag": true,
+		"FFlagLuauCodegenFastcallAnalysisLimit": true,
+		"FFlagLuauCodegenMultiLaneDot": true,
+		"FFlagLuauCodegenNopPadding": true,
+		"FFlagLuauCodegenRuntimeFeedback": true,
+		"FFlagLuauCodegenSinkConstantLoads": true,
+		"FFlagLuauCompileConstantModelIife": true,
+		"FFlagLuauCompileConstantRecordFix": true,
+		"FFlagLuauCompileRequireNoInline": true,
+		"FFlagLuauCompileTableBuiltinsCreateClear": true,
+		"FFlagLuauCoroWrapFinalizeClear": true,
+		"FFlagLuauExperimentalWhileLocalSyntax": true,
+		"FFlagLuauInlinerNamecallSelfFromMove": true,
+		"FFlagLuauIsYieldableSimplify": true,
+		"FFlagLuauRbsConfigAliasResolution": true,
+		"FFlagLuauSaltedInterningTable": true,
+		"FFlagLuauSkipDebugLocked": true,
+		"FIntCodegenHeuristicsInstructionLimit": 1048576,
+		"FIntLuauCodeGenMaxTotalSize": 268435456
+	}
+}

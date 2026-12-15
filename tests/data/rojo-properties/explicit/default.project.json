@@ -1,0 +1,454 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"PartE": {
+				"$className": "Part",
+				"$properties": {
+					"Size": {
+						"Vector3": [
+							4,
+							5,
+							6
+						]
+					},
+					"Color": {
+						"Color3": [
+							0,
+							1,
+							0
+						]
+					},
+					"Material": {
+						"Enum": 272
+					},
+					"Anchored": {
+						"Bool": true
+					},
+					"Transparency": {
+						"Float32": 0.25
+					},
+					"CFrame": {
+						"CFrame": {
+							"position": [
+								1,
+								2,
+								3
+							],
+							"orientation": [
+								[
+									0,
+									-1,
+									0
+								],
+								[
+									1,
+									0,
+									0
+								],
+								[
+									0,
+									0,
+									1
+								]
+							]
+						}
+					},
+					"CollisionGroup": {
+						"String": "G2"
+					}
+				}
+			},
+			"PartBC": {
+				"$className": "Part",
+				"$properties": {
+					"BrickColor": {
+						"BrickColor": 21
+					}
+				}
+			},
+			"PartPhysDefault": {
+				"$className": "Part",
+				"$properties": {
+					"CustomPhysicalProperties": {
+						"PhysicalProperties": "Default"
+					}
+				}
+			},
+			"LabelE": {
+				"$className": "TextLabel",
+				"$properties": {
+					"Size": {
+						"UDim2": [
+							[
+								0,
+								100
+							],
+							[
+								0.5,
+								-10
+							]
+						]
+					},
+					"Position": {
+						"UDim2": [
+							[
+								0.5,
+								0
+							],
+							[
+								0,
+								20
+							]
+						]
+					},
+					"AnchorPoint": {
+						"Vector2": [
+							0.5,
+							0.5
+						]
+					},
+					"ZIndex": {
+						"Int32": 4
+					},
+					"Text": {
+						"String": "e"
+					},
+					"TextXAlignment": {
+						"Enum": 0
+					}
+				}
+			},
+			"LabelFontE": {
+				"$className": "TextLabel",
+				"$properties": {
+					"FontFace": {
+						"Font": {
+							"family": "rbxasset://fonts/families/GothamSSm.json",
+							"weight": "Bold",
+							"style": "Italic"
+						}
+					}
+				}
+			},
+			"PadE": {
+				"$className": "UIPadding",
+				"$properties": {
+					"PaddingTop": {
+						"UDim": [
+							0,
+							5
+						]
+					},
+					"PaddingLeft": {
+						"UDim": [
+							0.1,
+							0
+						]
+					}
+				}
+			},
+			"PE": {
+				"$className": "ParticleEmitter",
+				"$properties": {
+					"Lifetime": {
+						"NumberRange": [
+							1,
+							2
+						]
+					},
+					"Size": {
+						"NumberSequence": {
+							"keypoints": [
+								{
+									"time": 0,
+									"value": 1,
+									"envelope": 0
+								},
+								{
+									"time": 1,
+									"value": 0.5,
+									"envelope": 0.1
+								}
+							]
+						}
+					},
+					"Color": {
+						"ColorSequence": {
+							"keypoints": [
+								{
+									"time": 0,
+									"color": [
+										1,
+										0,
+										0
+									]
+								},
+								{
+									"time": 1,
+									"color": [
+										0,
+										0,
+										1
+									]
+								}
+							]
+						}
+					},
+					"Rate": {
+						"Float32": 20
+					},
+					"Texture": {
+						"ContentId": "rbxassetid://9"
+					}
+				}
+			},
+			"ImgE": {
+				"$className": "ImageLabel",
+				"$properties": {
+					"SliceCenter": {
+						"Rect": [
+							[
+								1,
+								2
+							],
+							[
+								3,
+								4
+							]
+						]
+					},
+					"Image": {
+						"ContentId": "rbxassetid://8"
+					}
+				}
+			},
+			"ImgContentUri": {
+				"$className": "ImageLabel",
+				"$properties": {
+					"ImageContent": {
+						"Content": {
+							"Uri": "rbxassetid://8"
+						}
+					}
+				}
+			},
+			"ImgContentImplicit": {
+				"$className": "ImageLabel",
+				"$properties": {
+					"ImageContent": "rbxassetid://8"
+				}
+			},
+			"NumE": {
+				"$className": "NumberValue",
+				"$properties": {
+					"Value": {
+						"Float64": 0.1
+					}
+				}
+			},
+			"IntE": {
+				"$className": "IntValue",
+				"$properties": {
+					"Value": {
+						"Int64": 9007199254740992
+					}
+				}
+			},
+			"BCE": {
+				"$className": "BrickColorValue",
+				"$properties": {
+					"Value": {
+						"BrickColor": 1004
+					}
+				}
+			},
+			"CFE": {
+				"$className": "CFrameValue",
+				"$properties": {
+					"Value": {
+						"CFrame": {
+							"position": [
+								1,
+								2,
+								3
+							],
+							"orientation": [
+								[
+									0,
+									-1,
+									0
+								],
+								[
+									1,
+									0,
+									0
+								],
+								[
+									0,
+									0,
+									1
+								]
+							]
+						}
+					}
+				}
+			},
+			"RayE": {
+				"$className": "RayValue",
+				"$properties": {
+					"Value": {
+						"Ray": {
+							"origin": [
+								1,
+								2,
+								3
+							],
+							"direction": [
+								0,
+								0,
+								1
+							]
+						}
+					}
+				}
+			},
+			"V3E": {
+				"$className": "Vector3Value",
+				"$properties": {
+					"Value": {
+						"Vector3": [
+							7,
+							8,
+							9
+						]
+					}
+				}
+			},
+			"TagsE": {
+				"$className": "Folder",
+				"$properties": {
+					"Tags": {
+						"Tags": [
+							"t1",
+							"t2"
+						]
+					}
+				}
+			},
+			"AttrsE": {
+				"$className": "Folder",
+				"$properties": {
+					"Attributes": {
+						"Attributes": {
+							"a": {
+								"Float64": 2
+							},
+							"v": {
+								"Vector3": [
+									1,
+									2,
+									3
+								]
+							}
+						}
+					}
+				}
+			},
+			"AttrsImplicitTyped": {
+				"$className": "Folder",
+				"$properties": {
+					"Attributes": {
+						"a": {
+							"Float64": 1
+						},
+						"s": {
+							"String": "x"
+						}
+					}
+				}
+			},
+			"EnumItemE": {
+				"$className": "Part",
+				"$properties": {
+					"Material": {
+						"EnumItem": {
+							"type": "Material",
+							"value": 288
+						}
+					}
+				}
+			},
+			"EnumItemWrong": {
+				"$className": "Part",
+				"$properties": {
+					"Material": {
+						"EnumItem": {
+							"type": "KeyCode",
+							"value": 288
+						}
+					}
+				}
+			},
+			"CapsE": {
+				"$className": "Script",
+				"$properties": {
+					"Capabilities": {
+						"SecurityCapabilities": 3
+					}
+				}
+			},
+			"SrcE": {
+				"$className": "Script",
+				"$properties": {
+					"Source": {
+						"String": "print('x')"
+					}
+				}
+			},
+			"SrcI": {
+				"$className": "ModuleScript",
+				"$properties": {
+					"Source": "return 1"
+				}
+			},
+			"MisIntI32": {
+				"$className": "IntValue",
+				"$properties": {
+					"Value": {
+						"Int32": 5
+					}
+				}
+			},
+			"MisNumF32": {
+				"$className": "NumberValue",
+				"$properties": {
+					"Value": {
+						"Float32": 0.1
+					}
+				}
+			},
+			"MisColorU8": {
+				"$className": "Part",
+				"$properties": {
+					"Color": {
+						"Color3uint8": [
+							0,
+							0,
+							255
+						]
+					}
+				}
+			},
+			"UnknownExplicit": {
+				"$className": "Part",
+				"$properties": {
+					"Nope": {
+						"Bool": true
+					}
+				}
+			}
+		}
+	}
+}

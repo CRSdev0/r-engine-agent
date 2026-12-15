@@ -1,0 +1,98 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"S1": {
+				"$path": "d4",
+				"x": {
+					"$className": "StringValue",
+					"$properties": {
+						"Value": "node"
+					}
+				}
+			},
+			"S2": {
+				"$path": "d4",
+				"x": {
+					"$path": "t.txt"
+				}
+			},
+			"S3": {
+				"$path": "d5",
+				"sub": {
+					"$className": "Folder",
+					"b": {
+						"$className": "BoolValue",
+						"$properties": {
+							"Value": true
+						}
+					}
+				}
+			},
+			"S4": {
+				"$path": "d6",
+				"c": {
+					"$className": "StringValue",
+					"$properties": {
+						"Value": "c node"
+					}
+				},
+				"b": {
+					"$className": "StringValue",
+					"$properties": {
+						"Value": "b node"
+					}
+				},
+				"d": {
+					"$className": "StringValue"
+				}
+			},
+			"S5": {
+				"$path": "d7",
+				"k": {
+					"$className": "Script"
+				}
+			},
+			"S6": {
+				"$path": "m.model.json",
+				"C": {
+					"$className": "StringValue",
+					"$properties": {
+						"Value": "node"
+					}
+				}
+			},
+			"S7": {
+				"$path": "pkg"
+			},
+			"S8": {
+				"$className": "Folder",
+				"n": {
+					"$className": "Folder",
+					"deep": {
+						"$path": "d4",
+						"x": {
+							"$className": "BoolValue"
+						}
+					}
+				}
+			}
+		},
+		"ServerStorage": {
+			"$path": "rs2",
+			"Shared": {
+				"$className": "Folder",
+				"z": {
+					"$className": "BoolValue"
+				}
+			}
+		},
+		"Workspace": {
+			"$path": "ws",
+			"Camera": {
+				"$className": "Camera"
+			}
+		}
+	}
+}

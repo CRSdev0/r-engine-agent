@@ -1,0 +1,63 @@
+{
+	"tops": [
+		"ReplicatedStorage",
+		"ServerScriptService",
+		"StarterPlayer"
+	],
+	"all": [
+		"Anchored",
+		"Disabled",
+		"FontFace",
+		"RunContext",
+		"Size",
+		"Source",
+		"SourceLocaleId",
+		"Transparency",
+		"Value"
+	],
+	"at": {
+		"ReplicatedStorage/F1": [
+			"RunContext"
+		],
+		"ReplicatedStorage/F1b": [
+			"Disabled"
+		],
+		"ReplicatedStorage/F2": [
+			"Disabled"
+		],
+		"ReplicatedStorage/F5": [
+			"Size",
+			"Transparency"
+		],
+		"ReplicatedStorage/F5b": [
+			"Transparency"
+		],
+		"ReplicatedStorage/F7": [
+			"Value"
+		],
+		"ReplicatedStorage/F8": [
+			"SourceLocaleId"
+		],
+		"ReplicatedStorage/F9": [
+			"Transparency"
+		],
+		"ReplicatedStorage/F15/x": [
+			"Value"
+		],
+		"ReplicatedStorage/F16/Inner": [
+			"Value"
+		],
+		"ReplicatedStorage/F16/Inner/Deeper": [
+			"Value"
+		],
+		"ReplicatedStorage/F18": [
+			"Source"
+		],
+		"ReplicatedStorage/F20": [
+			"TextSize"
+		],
+		"ServerScriptService": [
+			"LoadStringEnabled"
+		]
+	}
+}

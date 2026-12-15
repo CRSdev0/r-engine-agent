@@ -1,0 +1,96 @@
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/R10 Part
+ReplicatedStorage/R10 @Rojo_Id = string:"other"
+ReplicatedStorage/R10G ObjectValue
+ReplicatedStorage/R10G .Value = Instance(ReplicatedStorage.R10)
+ReplicatedStorage/R10G @Rojo_Target_Value = string:"other"
+ReplicatedStorage/R10H ObjectValue
+ReplicatedStorage/R10H .Value = nil
+ReplicatedStorage/R10H @Rojo_Target_Value = string:"both"
+ReplicatedStorage/R11 ObjectValue
+ReplicatedStorage/R11 .Value = nil
+ReplicatedStorage/R11 @Rojo_Target_Value = number:5
+ReplicatedStorage/R12 Folder
+ReplicatedStorage/R12/Inner Part
+ReplicatedStorage/R12H ObjectValue
+ReplicatedStorage/R12H .Value = Instance(ReplicatedStorage.R12.Inner)
+ReplicatedStorage/R12H @Rojo_Target_Value = string:"inner1"
+ReplicatedStorage/R13H ObjectValue
+ReplicatedStorage/R13H .Value = Instance(Workspace)
+ReplicatedStorage/R13H @Rojo_Target_Value = string:"ws"
+ReplicatedStorage/R15 Weld
+ReplicatedStorage/R15 .Part0 = Instance(ReplicatedStorage.R1T)
+ReplicatedStorage/R15 .Part1 = Instance(ReplicatedStorage.R2T)
+ReplicatedStorage/R15 @Rojo_Target_Part0 = string:"node1"
+ReplicatedStorage/R15 @Rojo_Target_Part1 = string:"attr1"
+ReplicatedStorage/R16 Folder
+ReplicatedStorage/R16/a StringValue
+ReplicatedStorage/R16/a .Value = "a"
+ReplicatedStorage/R16H ObjectValue
+ReplicatedStorage/R16H .Value = Instance(ReplicatedStorage.R16)
+ReplicatedStorage/R16H @Rojo_Target_Value = string:"dir1"
+ReplicatedStorage/R17 ObjectValue
+ReplicatedStorage/R17 .Value = Instance(ReplicatedStorage.R1T)
+ReplicatedStorage/R17 @Rojo_Target_Value = string:"node1"
+ReplicatedStorage/R18 Highlight
+ReplicatedStorage/R18 .Adornee = Instance(ReplicatedStorage.R1T)
+ReplicatedStorage/R18 @Rojo_Target_Adornee = string:"node1"
+ReplicatedStorage/R18 @keep = number:1
+ReplicatedStorage/R19 Folder
+ReplicatedStorage/R19/P Part
+ReplicatedStorage/R19/P @Rojo_Id = string:"rbxm1"
+ReplicatedStorage/R19/V ObjectValue
+ReplicatedStorage/R19/V .Value = Instance(ReplicatedStorage.R1T)
+ReplicatedStorage/R19/V @Rojo_Target_Value = string:"node1"
+ReplicatedStorage/R19H ObjectValue
+ReplicatedStorage/R19H .Value = Instance(ReplicatedStorage.R19.P)
+ReplicatedStorage/R19H @Rojo_Target_Value = string:"rbxm1"
+ReplicatedStorage/R1H ObjectValue
+ReplicatedStorage/R1H .Value = Instance(ReplicatedStorage.R1T)
+ReplicatedStorage/R1H @Rojo_Target_Value = string:"node1"
+ReplicatedStorage/R1T Part
+ReplicatedStorage/R20 Folder
+ReplicatedStorage/R20/Kid Part
+ReplicatedStorage/R20/Kid @Rojo_Id = string:"kid1"
+ReplicatedStorage/R20H ObjectValue
+ReplicatedStorage/R20H .Value = Instance(ReplicatedStorage.R20.Kid)
+ReplicatedStorage/R20H @Rojo_Target_Value = string:"kid1"
+ReplicatedStorage/R21H ObjectValue
+ReplicatedStorage/R21H .Value = Instance(ReplicatedStorage.R20)
+ReplicatedStorage/R21H @Rojo_Target_Value = string:"root1"
+ReplicatedStorage/R2H ObjectValue
+ReplicatedStorage/R2H .Value = Instance(ReplicatedStorage.R2T)
+ReplicatedStorage/R2H @Rojo_Target_Value = string:"attr1"
+ReplicatedStorage/R2T Part
+ReplicatedStorage/R2T @Rojo_Id = string:"attr1"
+ReplicatedStorage/R3 Model
+ReplicatedStorage/R3 .PrimaryPart = Instance(ReplicatedStorage.R3.P)
+ReplicatedStorage/R3 @Rojo_Target_PrimaryPart = string:"pp"
+ReplicatedStorage/R3/P Part
+ReplicatedStorage/R4 ObjectValue
+ReplicatedStorage/R4 .Value = nil
+ReplicatedStorage/R4 @Rojo_Target_Value = string:"nope"
+ReplicatedStorage/R5 Folder
+ReplicatedStorage/R5 @Rojo_Target_Nope = string:"node1"
+ReplicatedStorage/R6 Folder
+ReplicatedStorage/R6 @Rojo_Target_Name = string:"node1"
+ReplicatedStorage/R7 StringValue
+ReplicatedStorage/R7 .Value = "t"
+ReplicatedStorage/R7H ObjectValue
+ReplicatedStorage/R7H .Value = Instance(ReplicatedStorage.R7)
+ReplicatedStorage/R7H @Rojo_Target_Value = string:"meta1"
+ReplicatedStorage/R8 Folder
+ReplicatedStorage/R8/P Part
+ReplicatedStorage/R8/V ObjectValue
+ReplicatedStorage/R8/V .Value = nil
+ReplicatedStorage/R8/V @Rojo_Target_Value = string:"json1"
+ReplicatedStorage/R8/W ObjectValue
+ReplicatedStorage/R8/W .Value = Instance(ReplicatedStorage.R1T)
+ReplicatedStorage/R8/W @Rojo_Target_Value = string:"node1"
+ReplicatedStorage/R9H ObjectValue
+ReplicatedStorage/R9H .Value = nil
+ReplicatedStorage/R9H @Rojo_Target_Value = string:"dup"
+ReplicatedStorage/R9a Part
+ReplicatedStorage/R9b Part
+Workspace Workspace
+Workspace .PrimaryPart = nil

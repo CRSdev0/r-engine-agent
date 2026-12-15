@@ -1,0 +1,3812 @@
+# Topic: a host's profile of the interpreter, of what it allocates and of the heap it holds
+#
+# What it does: lprofile.cpp and its hooks. While a profile steps, every thread runs the single-step interpreter, which
+# counts each instruction, books what the work counters moved (priced by the host) to it, keeps a calling-context tree
+# (a C function a CALL reaches is a node of its own at its call site, named by where the globals hold it, with what was
+# booked until it returned; a Luau function C calls counts a call each time it is entered), counts the calls of functions
+# the compiler inlined where their copies run (lua_ProfileInline), records what each inline cache did as the interpreter
+# did it (lua_ProfileCacheSite: the loader's GETUDATAKS / SETUDATAKS / NAMECALLUDATA as the access they ran as) and
+# whether each builtin call took its fast path and why not (lua_ProfileBuiltinSite), a record for each phase a site ran
+# in, and for each call-tree node it ran in (node), with what the host's prices charged a cache instruction past its dispatch
+# there (lua_ProfileCacheSite.charged: the
+# first touch in a frame of the table it reaches told apart, firsttouch; an insert's rehash priced as allocating its
+# storage at that size up front would have been, presized) and
+# what they charged a declined builtin call (lua_ProfileBuiltinSite.charged: its fast call, its fallback's instructions and the
+# function their CALL reached, a C function's node or the host's own Luau) and would charge it on the fast path
+# (fastequivalent: the fast call and the builtin's own counted work, its allocations, storage and rehashed keys counted through
+# luaP_uncounted where the counters leave them to a call); the counters past an opcode range's last opcode (cold
+# first calls, rare functions) are booked when they move; a C function no global holds is named by the call site that
+# reached it; a loaded chunk's functions are registered at its load when the host asks (luaP_loaded, lua_profilechunks),
+# and the interpreter's entry and exit tell a hook
+# (lua_setprofilevm), each entry kept with its place on the C stack so an error that unwinds it without running
+# destructors (no unwind semantics) is told at the protected call's catches (luaP_unwound); lua_profilepc gives the
+# instruction a sample stands at, and lua_profileentries the entries open and whether an interrupt comes from inside a C
+# function (the string library's matcher sends one); the host's tools' chunks can be left out of the cache totals
+# (lua_profiletoolchunks); the
+# allocation callback learns what an allocation is for
+# (lua_allocblock), a thread's stack growth included; an object can be marked to report its freeing
+# (lua_profilemark); a table's rehash reports its sizes before and after (lua_setprofilerehash), and a table's shape and
+# the inline caches' summed outcomes can be read (lua_profiletable, lua_profilecachetotals); lua_enumheap walks every
+# object and every reference the collector follows. Off, the interpreter pays one thread-local load per entry, and the VM one
+# test of it where C or the host allocates an object or table storage or rehashes a table (luaP_uncounted's sites), at a
+# chunk's load and at an error a protected call catches (13-cold-touches adds one at a table's first touch in a frame).
+#
+# Why upstream lacks it: Roblox's profilers live in its engine; the VM's own coverage and single-step hooks give no
+# per-instruction cost.
+
+diff --git a/luau/VM/include/lua.h b/luau/VM/include/lua.h
+index 6024f78..b33d798 100644
+--- a/luau/VM/include/lua.h
++++ b/luau/VM/include/lua.h
+@@ -410,6 +410,202 @@ LUA_API void lua_setgcclock(lua_State* L, double (*clock)(void* ud), void* ud);
+ // weak keys).
+ LUA_API void lua_settypeofnames(lua_State* L, int idx, const char* vectorname);
+ 
++/*
++** profiling (lprofile.cpp): a host's profile of this thread's VM. Off, the interpreter pays one thread-local load per entry,
++** and the VM one test of it where C allocates or rehashes, at a table's first touch in a frame, a chunk's load and a caught
++** error (lprofile.h lists them).
++** While a profile steps, every thread runs the interpreter's single-step variant: each instruction it dispatches is counted,
++** what the work counters (priced by `prices`, one price per 8-byte slot of lua_WorkCounters) and the host's own charges
++** (`*hostwork + *hostdrained`) moved since the previous instruction is booked to that instruction, a calling-context tree
++** is kept (a C function a CALL reaches is a node of its own there, with what was booked until it returned), and the
++** instructions with an inline cache and the builtin calls record what they did. Native code keeps running natively, unseen.
++*/
++#define LUA_PROFILE_EXEMPT 1 // a host's own function (lua_setworkexempt)
++#define LUA_PROFILE_NATIVE 2 // compiled to native code
++
++// what an instruction with an inline cache did, as the interpreter did it (lua_ProfileCacheSite outcomes)
++#define LUA_PROFILE_HIT 0 // the cached slot served it (an import: resolved at load, in a safe environment)
++#define LUA_PROFILE_REPREDICTED 1 // the key was found elsewhere in the table (a method: in its first __index table): the slot is repatched
++#define LUA_PROFILE_ABSENT 2 // the key is absent and nothing else was looked at: it reads nil (an import: not resolved at load, looked up)
++#define LUA_PROFILE_INSERTED 3 // a new key was inserted into the table
++#define LUA_PROFILE_REHASHED 4 // a new key was inserted, and the table rehashed to fit it
++#define LUA_PROFILE_METATABLE 5 // __index / __newindex tables were walked (lua_ProfileCacheSite depths)
++#define LUA_PROFILE_METAFUNCTION 6 // an __index / __newindex function was called
++#define LUA_PROFILE_UNSAFEENV 7 // the environment is unsafe (getfenv / setfenv): the import is looked up every time
++#define LUA_PROFILE_NOTTABLE 8 // the value is not a table: its type's own metamethod served it (lua_ProfileCacheSite handlers)
++#define LUA_PROFILE_READONLY 9 // a store into a read-only table (an error)
++#define LUA_PROFILE_CACHES 10
++#define LUA_PROFILE_DEPTHS 4 // METATABLE outcomes by the __index / __newindex tables consulted: 1, 2, 3, 4 or more
++#define LUA_PROFILE_HANDLERS 4 // the types whose metamethods served NOTTABLE outcomes: three, and the rest (-2) in the last
++
++// an instruction with an inline cache that ran (GETGLOBAL, SETGLOBAL, GETIMPORT, GETTABLEKS, SETTABLEKS, NAMECALL and their
++// userdata forms GETUDATAKS, SETUDATAKS, NAMECALLUDATA)
++typedef struct lua_ProfileCacheSite
++{
++    int pc;
++    int op; // the opcode as it ran: a userdata form the interpreter rewrote to the table access it fell back to is that access
++    int key; // the key it uses (lua_profilename; -1 for none): a table key, a method, a global, an import's path (math.floor)
++    int phase; // the phase it ran in (lua_profilephase)
++    int node; // the call-tree node it ran in (lua_profilenodes' index): an instruction has a record for each node and phase it ran in
++    double charged; // what the host's prices charged the instruction past its dispatch there (a rehash's keys and storage, a looked-up import, a metamethod's engine price): part of its function's work
++    double firsttouch; // of `charged`, the first touch in a frame of the table it reaches (its operand's, the environment's for a global), which any change to it still pays
++    double presized; // its inserts' rehashes: what allocating the tables' storage at the size each rehash made, up front, would have charged beyond the storage they had (the host's price for table storage)
++    uint64_t outcomes[LUA_PROFILE_CACHES];
++    uint64_t depths[LUA_PROFILE_DEPTHS];
++    int handlers[LUA_PROFILE_HANDLERS]; // lua_profilename ids (-1: none, -2: other types)
++    uint64_t handlercounts[LUA_PROFILE_HANDLERS];
++} lua_ProfileCacheSite;
++
++// why a builtin's fast path declined a call (lua_ProfileBuiltinSite declines): the first of its conditions that failed
++#define LUA_PROFILE_DECLINE_ARGS 0 // the argument count is one the fast path does not take
++#define LUA_PROFILE_DECLINE_TYPES 1 // an argument's type is one it does not take
++#define LUA_PROFILE_DECLINE_RESULTS 2 // the call asks for results it does not give (several; a fixed count of a vararg one)
++#define LUA_PROFILE_DECLINE_GCDEBT 3 // a collector step was owed: the fast path cannot run the collector
++#define LUA_PROFILE_DECLINE_UNSAFEENV 4 // the environment is unsafe (getfenv / setfenv): no builtin takes its fast path there
++#define LUA_PROFILE_DECLINE_VALUES 5 // the argument values are out of its range (every condition listed for it held)
++#define LUA_PROFILE_DECLINES 6
++
++// a builtin call (the FASTCALL family) that ran
++typedef struct lua_ProfileBuiltinSite
++{
++    int pc;
++    int builtin; // its LBF_* id (lua_profilebuiltinname)
++    int phase; // the phase it ran in (lua_profilephase)
++    int node; // the call-tree node it ran in (lua_profilenodes' index): an instruction has a record for each node and phase it ran in
++    double charged; // what the host's prices charged its declined calls: their fast call's dispatch, their fallback's instructions and the function those reached (a C function's work and its cold first call, the host's own Luau's)
++    double fastequivalent; // what they would charge the same calls on the fast path: the fast call's dispatch and the work the builtin counts there (a new string, a number made a string, the objects and table storage it allocates, the keys its tables' rehashes move), which both paths pay
++    uint64_t fast; // calls its fast path served
++    uint64_t declines[LUA_PROFILE_DECLINES]; // calls that went the full way (the CALL after it), by reason
++} lua_ProfileBuiltinSite;
++
++// a copy of a function Luau's compiler inlined into another (-O2): the function, its instructions there, and the calls it
++// stood for (the times its frame stepped into it from outside it)
++typedef struct lua_ProfileInline
++{
++    int function; // the inlined function, a lua_ProfileFunction id
++    int firstpc; // its first and last instruction in the function it was inlined into
++    int lastpc;
++    int parent; // the copy it sits in (an index into the same inlines; -1 for none), when the copied function had it inlined too
++    uint64_t entries;
++} lua_ProfileInline;
++
++typedef struct lua_ProfileFunction
++{
++    const char* source; // the chunk's name as lua_getinfo's short_src gives it
++    const char* name; // "" when anonymous
++    int linedefined;
++    int flags; // LUA_PROFILE_EXEMPT, LUA_PROFILE_NATIVE
++    int sizecode;
++    const uint32_t* code; // its instructions as they ran (a rewritten opcode as it ran; as first seen until it runs)
++    const int* lines; // the line of each instruction
++    const uint64_t* counts; // dispatches per instruction (NULL without stepping)
++    const double* work; // what was booked to each instruction, in the prices' unit
++    int ncaches; // its instructions with an inline cache that ran
++    const lua_ProfileCacheSite* caches;
++    int nbuiltins; // its builtin calls that ran
++    const lua_ProfileBuiltinSite* builtins;
++    uint64_t nativeentries; // entries into its native code
++    double nativework; // booked while its native code ran
++    int ninlines; // copies of other functions inlined into it (while stepping)
++    const lua_ProfileInline* inlines;
++} lua_ProfileFunction;
++
++typedef struct lua_ProfileNode
++{
++    int parent; // -1 for the root (0)
++    int function; // >= 0 a lua_ProfileFunction; -1 the root; < -1 the C function -2 - index (lua_profilecfunction)
++    int callpc; // the parent function's instruction that made the call, -1 when not known (a C or native caller)
++    uint64_t calls;
++    uint64_t insns; // instructions this node executed itself
++    double work; // booked to this node itself
++} lua_ProfileNode;
++
++// starts a profile of L's VM on this thread (0: one runs already). Without `stepping` it only names functions for lua_profilestack
++LUA_API int lua_profilestart(lua_State* L, int stepping, const double* prices, int nprices, const double* hostwork, const double* hostdrained);
++// stops stepping (the last instruction's booking is made); the results stay until lua_profilefree
++LUA_API void lua_profilestop(lua_State* L);
++LUA_API int lua_profilefunctions(lua_State* L, void (*each)(void* ud, int id, const lua_ProfileFunction* f), void* ud);
++LUA_API int lua_profilenodes(lua_State* L, void (*each)(void* ud, int id, const lua_ProfileNode* n), void* ud);
++// a C function's name: where the globals hold it (table.sort, print), else the method a NAMECALL looked up (Instance:GetAttribute),
++// else its own debug name
++LUA_API const char* lua_profilecfunction(lua_State* L, int index);
++// a name a cache site's handlers give (the type whose metamethod served it)
++LUA_API const char* lua_profilename(lua_State* L, int id);
++// a builtin's name by its LBF_* id (math.floor), NULL for none
++LUA_API const char* lua_profilebuiltinname(int id);
++// the metamethod (__index, __newindex, __namecall; by its debug name any other) the C function running at `level` is of its first
++// argument, a userdata, though it has no name of its own; NULL for none. Needs no profile
++LUA_API const char* lua_metamethodname(lua_State* L, int level);
++// told when the interpreter is entered from outside it (entered 1) and left back to it (0), while any profile runs
++LUA_API void lua_setprofilevm(lua_State* L, void (*vm)(void* ud, lua_State* L, int entered), void* ud);
++// the opcode of the instruction L's innermost frame is at (in an interrupt: the one about to run), -1 when that is not a Luau frame
++LUA_API int lua_profileop(lua_State* L);
++// the phase what follows belongs to: frames hang from a node of their own (function -1, callpc the phase; phase 0 is the root)
++LUA_API void lua_profilephase(lua_State* L, int phase);
++// what was charged while no instruction ran (between resumptions)
++LUA_API double lua_profileengine(lua_State* L);
++LUA_API void lua_profilefree(lua_State* L);
++// the frames of L, innermost first: function ids as lua_ProfileNode's, and their current lines (-1 for C and native frames); a
++// nameless C function the host called, nothing below it, is left out
++LUA_API int lua_profilestack(lua_State* L, int* functions, int* lines, int max);
++// the instruction L's innermost Luau frame is at (in an interrupt: the one about to run) and its function's id; -1 for none
++// (no Luau frame, or a native one)
++LUA_API int lua_profilepc(lua_State* L, int* function);
++// the interpreter's entries open (C entered it for each: a script's call of a C function that calls back into Luau is one more), and
++// whether L's innermost frame is a C function's (an interrupt from inside one, as the string library's matcher sends)
++LUA_API int lua_profileentries(lua_State* L, int* incfunction);
++// whether each chunk's functions, and the copies its compiler inlined, are registered as it loads (off by default): a profile
++// that names samples without stepping needs them (a function that only ever runs as copies, a sample in a copy); stepping
++// registers a chunk's functions when it first runs one
++LUA_API void lua_profilechunks(lua_State* L, int on);
++
++// what the memory an onallocate callback reports is for (lua_allocblock)
++#define LUA_ALLOC_OTHER 0
++#define LUA_ALLOC_OBJECT 1 // a collectable object: lua_allocblock returns its block
++#define LUA_ALLOC_TABLE 2 // a table's array or hash part
++#define LUA_ALLOC_THREAD 3 // a thread's stack or call frames
++#define LUA_ALLOC_STRINGS 4 // the string table
++#define LUA_ALLOC_PROTO 5 // a loaded function's arrays (code, constants, line info)
++
++// during an onallocate callback: the collectable object allocated (NULL for other memory) and what the memory is for
++LUA_API void* lua_allocblock(lua_State* L, int* kind);
++// an object's type (LUA_T*), and for a userdata its tag, its data and its metatable's __type
++LUA_API int lua_profileobject(void* block, int* tag, void** data, const char** type);
++// where a userdata's data starts in its block (lua_enumheap names a userdata by its data)
++LUA_API size_t lua_profileudataoffset(void);
++// marks an object: the profile's `freed` hook is called when the collector frees it
++LUA_API void lua_profilemark(void* block);
++LUA_API void lua_setprofilefreed(lua_State* L, void (*freed)(void* ud, void* block), void* ud);
++// a table rehashed to fit a new key: the table, its array and hash sizes (nodes, 0 for none) before and after, the keys it
++// moved with the new one (what the work counters' `rehashed` counts: a key that is not an integer leaves the array part in
++// place) and whether a script's own instruction made it
++LUA_API void lua_setprofilerehash(lua_State* L,
++    void (*rehash)(void* ud, lua_State* L, void* table, int oldarray, int oldnodes, int newarray, int newnodes, int keys, int script), void* ud);
++// a table's shape (ptr as lua_enumheap names it: the table): its array part's slots and how many hold a value, its hash part's
++// nodes (0: none) and how many hold a value; 0 when ptr is not a table. Any out-pointer may be NULL; the sizes alone are read at
++// once, the used counts walk the parts
++LUA_API int lua_profiletable(void* ptr, int* arrayslots, int* arrayused, int* nodes, int* nodesused);
++// the bytes of a table itself, of an array slot and of a hash node
++LUA_API void lua_profiletablebytes(size_t* header, size_t* slot, size_t* node);
++// what the instructions with an inline cache did, summed over the profile's functions (a host's own and its tools' aside:
++// lua_profiletoolchunks), by kind: global slot (GETGLOBAL, SETGLOBAL), import (GETIMPORT), method slot (NAMECALL,
++// NAMECALLUDATA), table key slot (GETTABLEKS, SETTABLEKS, GETUDATAKS, SETUDATAKS), LUA_PROFILE_CACHES outcomes each; then the
++// builtin calls: served by the fast path, then declined by reason (LUA_PROFILE_DECLINES); then each kind's metatable walks by
++// depth (LUA_PROFILE_DEPTHS each): into out[4 * LUA_PROFILE_CACHES + 1 + LUA_PROFILE_DECLINES + 4 * LUA_PROFILE_DEPTHS]
++LUA_API int lua_profilecachetotals(lua_State* L, uint64_t* out);
++// the chunks a host's tools run (their names begin with one of `prefixes`): their caches and builtin calls are left out of
++// lua_profilecachetotals, as the host's own functions are
++LUA_API void lua_profiletoolchunks(lua_State* L, const char* const* prefixes, int n);
++// every collectable object (as luaC_enumheap gives them, lgcdebug.cpp) and every reference the collector follows between
++// them, with the collector's roots as edges from NULL (the main thread, the registry, the basic types' metatables, the
++// fixed objects): what no edge reaches is garbage the next collection frees. Objects a sweep has yet to free go to `dead`
++// (type and size; NULL: left out)
++LUA_API void lua_enumheap(lua_State* L, void* context, void (*node)(void* context, void* ptr, uint8_t tt, uint8_t memcat, size_t size, const char* name),
++    void (*edge)(void* context, void* from, void* to, const char* name), void (*dead)(void* context, uint8_t tt, size_t size));
++// the collector's state: GCSpause 0, GCSpropagate 1, GCSpropagateagain 2, GCSatomic 3, GCSsweep 4 (lgc.h)
++LUA_API int lua_gcstate(lua_State* L);
++
++/*
+ ** memory statistics
+ ** all allocated bytes are attributed to the memory category of the running thread (0..LUA_MEMORY_CATEGORIES-1)
+ */
+diff --git a/luau/VM/src/ldo.cpp b/luau/VM/src/ldo.cpp
+index 310e097..a1f48e4 100644
+--- a/luau/VM/src/ldo.cpp
++++ b/luau/VM/src/ldo.cpp
+@@ -8,6 +8,7 @@
+ #include "lmem.h"
+ #include "ltable.h"
+ #include "lvm.h"
++#include "lprofile.h"
+ 
+ #if LUA_USE_LONGJMP
+ #include <setjmp.h>
+@@ -55,6 +56,8 @@ int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
+ 
+     if (LUAU_SETJMP(jb.buf) == 0)
+         f(L, ud);
++    else if (luaP_state)
++        luaP_unwound(L, &jb);
+ 
+     L->global->errorjmp = jb.prev;
+     return jb.status;
+@@ -138,9 +141,15 @@ int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
+         LUAU_ASSERT(e.getThread() == L);
+ 
+         status = e.getStatus();
++        // (the interpreter's entries the error unwound: a profile's nesting of them)
++        if (luaP_state)
++            luaP_unwound(L, &status);
+     }
+     catch (std::exception& e)
+     {
++        // (the interpreter's entries the exception unwound, as for a Luau error)
++        if (luaP_state)
++            luaP_unwound(L, &status);
+         // Luau will never throw this, but this can catch exceptions that escape from C++ implementations of external functions
+         try
+         {
+@@ -180,6 +189,23 @@ static void correctstack(lua_State* L, TValue* oldstack)
+     L->base = (L->base - oldstack) + L->stack;
+ }
+ 
++// reports a growth of this thread's own stack or CallInfo array to the allocation callback, which walks the
++// frames: only once the thread points at the new block (luaM_realloc_ skips these), and a frame being set up
++// for the call that needs the room has no pc yet, so it is reported from its caller's
++static void reportthreadalloc(lua_State* L, void* block, size_t osize, size_t nsize, int fornewci)
++{
++    if (LUAU_LIKELY(!L->global->cb.onallocate))
++        return;
++
++    if (fornewci)
++        L->ci--;
++    luaP_allockind = LUA_ALLOC_THREAD;
++    L->global->cb.onallocate(L, block, osize, nsize, L->memcat, LUA_T_ALL, 0);
++    luaP_allockind = 0;
++    if (fornewci)
++        L->ci++;
++}
++
+ void luaD_reallocstack(lua_State* L, int newsize, int fornewci)
+ {
+     // throw 'out of memory' error because space for a custom error message cannot be guaranteed here
+@@ -200,6 +226,7 @@ void luaD_reallocstack(lua_State* L, int newsize, int fornewci)
+ 
+     TValue* oldstack = L->stack;
+     int realsize = newsize + EXTRA_STACK;
++    int oldsize = L->stacksize;
+     LUAU_ASSERT(L->stack_last - L->stack == L->stacksize - EXTRA_STACK);
+     luaM_reallocarray(L, L->stack, L->stacksize, realsize, TValue, L->memcat);
+     TValue* newstack = L->stack;
+@@ -208,15 +235,18 @@ void luaD_reallocstack(lua_State* L, int newsize, int fornewci)
+     L->stacksize = realsize;
+     L->stack_last = newstack + newsize;
+     correctstack(L, oldstack);
++    reportthreadalloc(L, L->stack, size_t(oldsize) * sizeof(TValue), size_t(realsize) * sizeof(TValue), fornewci);
+ }
+ 
+ void luaD_reallocCI(lua_State* L, int newsize)
+ {
+     CallInfo* oldci = L->base_ci;
++    int oldsize = L->size_ci;
+     luaM_reallocarray(L, L->base_ci, L->size_ci, newsize, CallInfo, L->memcat);
+     L->size_ci = newsize;
+     L->ci = (L->ci - oldci) + L->base_ci;
+     L->end_ci = L->base_ci + L->size_ci - 1;
++    reportthreadalloc(L, L->base_ci, size_t(oldsize) * sizeof(CallInfo), size_t(newsize) * sizeof(CallInfo), 0);
+ }
+ 
+ void luaD_growstack(lua_State* L, int n)
+diff --git a/luau/VM/src/lgc.cpp b/luau/VM/src/lgc.cpp
+index 553c8a2..835cb3b 100644
+--- a/luau/VM/src/lgc.cpp
++++ b/luau/VM/src/lgc.cpp
+@@ -12,6 +12,7 @@
+ #include "ludata.h"
+ #include "lbuffer.h"
+ #include "lclass.h"
++#include "lprofile.h"
+ 
+ #include <string.h>
+ 
+@@ -783,6 +784,9 @@ static void freeobj(lua_State* L, GCObject* o, lua_Page* page)
+ {
+     if (o->gch.marked & bitmask(HASHIDBIT))
+         luaH_forgetid(o);
++    if (o->gch.marked & bitmask(PROFBIT))
++        luaP_freed(L, o);
++
+     switch (o->gch.tt)
+     {
+     case LUA_TPROTO:
+@@ -832,6 +836,8 @@ void freeobjtagged<LUA_TBUFFER>(lua_State* L, GCObject* o, lua_Page* page)
+ {
+     if (o->gch.marked & bitmask(HASHIDBIT))
+         luaH_forgetid(o);
++    if (o->gch.marked & bitmask(PROFBIT))
++        luaP_freed(L, o);
+     luaB_freebuffer(L, gco2buf(o), page);
+ }
+ 
+diff --git a/luau/VM/src/lgc.h b/luau/VM/src/lgc.h
+index e941b21..5f511cf 100644
+--- a/luau/VM/src/lgc.h
++++ b/luau/VM/src/lgc.h
+@@ -59,6 +59,8 @@
+ #define FIXEDBIT 3
+ // the object has an id in ltable.cpp's hash map (luaH_forgetid when it is freed)
+ #define HASHIDBIT 4
++// a host's profile marked the object (lua_profilemark): freeing it calls the profile's hook (lprofile.cpp luaP_freed)
++#define PROFBIT 5
+ #define WHITEBITS bit2mask(WHITE0BIT, WHITE1BIT)
+ 
+ #define maskmarks cast_byte(~(bitmask(BLACKBIT) | WHITEBITS))
+diff --git a/luau/VM/src/lmem.cpp b/luau/VM/src/lmem.cpp
+index bf69fa1..c03ea8a 100644
+--- a/luau/VM/src/lmem.cpp
++++ b/luau/VM/src/lmem.cpp
+@@ -5,6 +5,7 @@
+ #include "lstate.h"
+ #include "ldo.h"
+ #include "ldebug.h"
++#include "lprofile.h"
+ #include "lgc.h"
+ 
+ #include <string.h>
+@@ -636,7 +637,12 @@ static LUAU_FORCEINLINE void freegcoblock(lua_State* L, int sizeClass, void* blo
+ static void countallocated(lua_State* L, size_t nsize)
+ {
+     if (!luaE_scriptinsn(L))
++    {
++        // (a profile prices it as a builtin's fast path, which counts its allocations, would)
++        if (luaP_state)
++            luaP_uncounted(L, 1, 0, 0);
+         return;
++    }
+     L->global->work.allocated += nsize;
+     L->global->work.objects++;
+ }
+@@ -657,6 +663,7 @@ void* luaM_new_(lua_State* L, size_t nsize, uint8_t memcat)
+     if (LUAU_UNLIKELY(!!g->cb.onallocate))
+     {
+         g->cb.onallocate(L, block, 0, nsize, memcat, LUA_T_ALL, 0);
++        luaP_allockind = 0;
+     }
+ 
+     return block;
+@@ -679,6 +686,7 @@ void* luaM_trynew_(lua_State* L, size_t nsize, uint8_t memcat)
+     if (LUAU_UNLIKELY(!!g->cb.onallocate))
+     {
+         g->cb.onallocate(L, block, 0, nsize, memcat, LUA_T_ALL, 0);
++        luaP_allockind = 0;
+     }
+ 
+     return block;
+@@ -719,7 +727,11 @@ GCObject* luaM_newgco_(lua_State* L, size_t nsize, uint8_t memcat, int tt, int t
+ 
+     if (LUAU_UNLIKELY(!!g->cb.onallocate))
+     {
++        // (lua_allocblock: the callback can name the object once it is initialized)
++        luaP_allocblock = block;
+         g->cb.onallocate(L, block, 0, nsize, memcat, tt, tag);
++        luaP_allocblock = NULL;
++        luaP_allockind = 0;
+     }
+ 
+     return (GCObject*)block;
+@@ -764,7 +776,11 @@ GCObject* luaM_newgcocaged_(lua_State* L, size_t nsize, uint8_t memcat, int tt,
+ 
+     if (LUAU_UNLIKELY(!!g->cb.onallocate))
+     {
++        // (lua_allocblock: the callback can name the object once it is initialized)
++        luaP_allocblock = block;
+         g->cb.onallocate(L, block, 0, nsize, memcat, tt, tag);
++        luaP_allocblock = NULL;
++        luaP_allockind = 0;
+     }
+ 
+     return (GCObject*)block;
+@@ -809,7 +825,11 @@ GCObject* luaM_newgcotagged_(lua_State* L, size_t nsize, uint8_t memcat)
+ 
+     if (LUAU_UNLIKELY(!!g->cb.onallocate))
+     {
++        // (lua_allocblock: the callback can name the object once it is initialized)
++        luaP_allocblock = block;
+         g->cb.onallocate(L, block, 0, nsize, memcat, type, 0);
++        luaP_allocblock = NULL;
++        luaP_allockind = 0;
+     }
+ 
+     return (GCObject*)block;
+@@ -1027,9 +1047,11 @@ void* luaM_realloc_(lua_State* L, void* block, size_t osize, size_t nsize, uint8
+     g->totalbytes = (g->totalbytes - osize) + nsize;
+     g->memcatbytes[memcat] += nsize - osize;
+ 
+-    if (LUAU_UNLIKELY(!!g->cb.onallocate))
++    // a thread's own stack and CallInfo array are reported by ldo.cpp (reportthreadalloc) once the thread points at the new block
++    if (LUAU_UNLIKELY(!!g->cb.onallocate) && block != (void*)L->stack && block != (void*)L->base_ci)
+     {
+         g->cb.onallocate(L, result, osize, nsize, memcat, LUA_T_ALL, 0);
++        luaP_allockind = 0;
+     }
+ 
+     return result;
+diff --git a/luau/VM/src/lprofile.cpp b/luau/VM/src/lprofile.cpp
+new file mode 100644
+index 0000000..2dde1b6
+--- /dev/null
++++ b/luau/VM/src/lprofile.cpp
+@@ -0,0 +1,2877 @@
++// This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
++// A host's profile of the interpreter (lua.h "profiling"; the engine's patches/luau/12-profiling.patch). While a profile steps, every thread of its
++// VM runs luau_execute's single-step variant, whose dispatch calls luaP_step before each instruction:
++// - it counts the instructions each function executes, by instruction;
++// - it books what the work counters (lua_workcounters, priced by the host) and the host's own charges moved since the
++//   previous instruction to that instruction, so a line's cost is exact and its sum is the host's clock;
++// - it keeps a calling-context tree (call counts, inclusive costs, callers and callees) from the frames it sees. A C
++//   function a CALL reaches gets a node of its own at that call site, named by where the globals hold it (table.sort) or by
++//   the method a NAMECALL looked up (Instance:GetAttribute), with what was booked between the call and its return past the
++//   CALL's own dispatch; a Luau function a C function calls counts a call each time it is entered;
++// - it records what each instruction with an inline cache did, as the interpreter does it: GETGLOBAL, SETGLOBAL,
++//   GETTABLEKS, SETTABLEKS and NAMECALL (and GETUDATAKS, SETUDATAKS, NAMECALLUDATA, which the loader makes of them for a
++//   member name's key: run as the table access they fall back to, they are that access), GETIMPORT: the cached slot, a key
++//   found elsewhere, absent, inserted (and whether the table rehashed to fit it), the metatables walked, an unsafe
++//   environment, a value that is not a table (and whose metamethod served it); and for a builtin call (FASTCALL) whether its
++//   fast path served it and, when not, why.
++// Native code keeps running natively (its instructions are not dispatched, so not seen): a function's entries into it and
++// the work booked while it ran are kept apart. Nothing here allocates on the VM's heap or changes what the interpreter
++// does: the classification reads the tables and metatables before the instruction runs, with the lookups the interpreter is
++// about to make (string keys only: an object key would be given a hash id, lgc.h HASHIDBIT, and move later tables' order).
++#include "lprofile.h"
++
++#include "lua.h"
++#include "lstate.h"
++#include "lfunc.h"
++#include "ltable.h"
++#include "ltm.h"
++#include "lgc.h"
++#include "ldebug.h"
++#include "lbytecode.h"
++#include "Luau/BytecodeUtils.h"
++#include "lmem.h"
++#include "lstring.h"
++#include "ludata.h"
++#include "lbuffer.h"
++
++#include <algorithm>
++#include <atomic>
++#include <string.h>
++#include <string>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
++
++// (the flags under which the collector marks the roots and references the heap walk follows: lgc.cpp)
++LUAU_FASTFLAG(LuauGcTraceUdata)
++
++thread_local lua_ProfileState* luaP_state = NULL;
++thread_local uint8_t luaP_allockind = 0;
++thread_local void* luaP_allocblock = NULL;
++
++namespace
++{
++
++// (luaV_gettable and luaV_settable give up on a longer __index / __newindex chain: lvmutils.cpp MAXTAGLOOP)
++const int kMaxChain = 100;
++
++struct ProfFunction
++{
++    Proto* proto = NULL;
++    std::string source;
++    std::string name;
++    int linedefined = 0;
++    int flags = 0;
++    // its instructions as they ran: a GETUDATAKS / SETUDATAKS / NAMECALLUDATA the interpreter rewrote to the table access it
++    // ran as is that access (as first seen until it runs)
++    std::vector<uint32_t> code;
++    std::vector<int> lines;
++    std::vector<uint64_t> counts;
++    std::vector<double> work;
++    // the instructions with an inline cache and the builtin calls that ran: per instruction +k for cachesites[k - 1], -k for
++    // builtinsites[k - 1], 0 for none (empty until one runs)
++    std::vector<int> siteof;
++    std::vector<lua_ProfileCacheSite> cachesites;
++    std::vector<lua_ProfileBuiltinSite> builtinsites;
++    uint64_t nativeentries = 0;
++    double nativework = 0;
++    // the last line its instructions carry, and its chunk (an index into lua_ProfileState::chunks)
++    int lastline = 0;
++    int chunk = -1;
++    // copies of other functions Luau's compiler inlined into this one (-O2 compiles a small local function's body into its
++    // callers, on the body's own lines): the innermost copy each instruction sits in (index + 1, 0 for none) and the
++    // copies, found once the chunk's functions are known (at its load, else at its first step)
++    bool inlinesfound = false;
++    std::vector<int> inlineof;
++    std::vector<lua_ProfileInline> inlines;
++    // a host's tool runs it (lua_profiletoolchunks: 1, 0 not, -1 not known yet)
++    int tool = -1;
++    // the instructions a declined builtin call runs (from its fast call's next to its CALL): per instruction the fast call's pc + 1,
++    // 0 for none (empty until a builtin site is made)
++    std::vector<int> fallbackof;
++    // each site record by (pc, call-tree node, phase): siteof's value for it (siteof holds the record the last step used)
++    std::unordered_map<uint64_t, int> sitekeys;
++};
++
++// the functions of one chunk the profile registered, and the innermost of them that carries each line
++struct ProfChunk
++{
++    std::vector<int> functions;
++    std::vector<int> owner;
++    bool dirty = true;
++};
++
++struct ProfCFunction
++{
++    int name;
++};
++
++struct ProfNode
++{
++    int parent;
++    int function;
++    int callpc;
++    uint64_t calls;
++    uint64_t insns;
++    double work;
++};
++
++struct ProfFrame
++{
++    int depth;
++    Closure* cl;
++    int node;
++    // its RETURN ran, or C entered it again for a new call: the next step there is a new call
++    bool returning;
++    // the instruction this frame stepped last (kept for a function with inlined copies, to tell an entry into one)
++    int lastpc;
++};
++
++// an entry of the interpreter while a profile exists: where its luau_execute frame sits on the C stack (one an error unwound
++// lies deeper than the frame that caught the error) and the C function it came from (its node at the call site that reached
++// it; -1: none), whose own work is what runs once the entry is left until the next step
++struct ProfEntry
++{
++    uintptr_t sp;
++    int from;
++};
++
++struct NodeKey
++{
++    int parent;
++    int function;
++    int callpc;
++
++    bool operator==(const NodeKey& other) const
++    {
++        return parent == other.parent && function == other.function && callpc == other.callpc;
++    }
++};
++
++struct NodeKeyHash
++{
++    size_t operator()(const NodeKey& key) const
++    {
++        uint64_t h = uint64_t(uint32_t(key.parent)) * 0x9e3779b97f4a7c15ull;
++        h ^= uint64_t(uint32_t(key.function)) * 0xc2b2ae3d27d4eb4full;
++        h ^= uint64_t(uint32_t(key.callpc)) * 0x165667b19e3779f9ull;
++        return size_t(h ^ (h >> 29));
++    }
++};
++
++// a C function by its code and the name it is listed under (one function can be reached under several: an Instance's
++// __namecall serves every method)
++struct CFunctionKey
++{
++    lua_CFunction f;
++    int name;
++
++    bool operator==(const CFunctionKey& other) const
++    {
++        return f == other.f && name == other.name;
++    }
++};
++
++struct CFunctionKeyHash
++{
++    size_t operator()(const CFunctionKey& key) const
++    {
++        return std::hash<const void*>()((const void*)key.f) ^ (size_t(uint32_t(key.name)) * 0x9e3779b97f4a7c15ull);
++    }
++};
++
++// a NAMECALL whose CALL is still to come in its frame: the C function that CALL reaches is listed under its method
++struct NameCall
++{
++    lua_State* L;
++    CallInfo* ci;
++    int reg;
++    int name; // "<type>:<method>", a name id
++};
++
++// a method's name for a value's type: (type, method) -> name id, the texts kept to check a hit (a string can be freed and its
++// address reused)
++struct MethodName
++{
++    std::string type;
++    std::string method;
++    int name;
++};
++
++struct PairHash
++{
++    size_t operator()(const std::pair<const void*, const void*>& key) const
++    {
++        return std::hash<const void*>()(key.first) * 31 + std::hash<const void*>()(key.second);
++    }
++};
++
++// an outcome the next step tells
++enum
++{
++    PENDING_NONE = 0,
++    PENDING_FAST, // a builtin call: its fast path served it unless the next instruction is the fallback's first
++    PENDING_INSERT, // a new key: the table rehashed to fit it if the profile saw a rehash since
++    PENDING_DIRECT, // a userdata's direct access: its slot was repredicted if the instruction patched it
++};
++
++struct Pending
++{
++    int kind = PENDING_NONE;
++    lua_State* L = NULL;
++    CallInfo* ci = NULL;
++    const Instruction* next = NULL;
++    const Instruction* aux = NULL;
++    uint64_t before = 0;
++    int function = 0;
++    int pc = 0;
++    int op = 0;
++    int reason = 0;
++    // a fast call's own dispatch, at the host's price
++    double price = 0;
++};
++
++static_assert(sizeof(lua_WorkCounters) % sizeof(uint64_t) == 0, "the work counters are 8-byte slots");
++const int kWorkSlots = int(sizeof(lua_WorkCounters) / sizeof(uint64_t));
++const int kOpsSlot = int(offsetof(lua_WorkCounters, ops) / sizeof(uint64_t));
++const int kHostOpsSlot = int(offsetof(lua_WorkCounters, hostops) / sizeof(uint64_t));
++const int kNativeOpsSlot = int(offsetof(lua_WorkCounters, nativeops) / sizeof(uint64_t));
++// a table's first touch in a frame, and a byte of table storage
++const int kColdTablesSlot = int(offsetof(lua_WorkCounters, coldtables) / sizeof(uint64_t));
++const int kStoredSlot = int(offsetof(lua_WorkCounters, stored) / sizeof(uint64_t));
++// what a builtin's fast path counts of its work besides its dispatch: an object it allocates, a new string, a number made a string
++const int kObjectsSlot = int(offsetof(lua_WorkCounters, objects) / sizeof(uint64_t));
++const int kRehashedSlot = int(offsetof(lua_WorkCounters, rehashed) / sizeof(uint64_t));
++const int kNewStringsSlot = int(offsetof(lua_WorkCounters, newstrings) / sizeof(uint64_t));
++const int kNumToStrSlot = int(offsetof(lua_WorkCounters, numtostr) / sizeof(uint64_t));
++
++// What a builtin's fast path takes (lbuiltins.cpp, the conditions before each `return -1`), to tell why it declined a call:
++// the argument count, the results the call asks for, the arguments' types (the first ones, then `rest` for every one after),
++// and whether it declines while a collector step is owed (before checking the arguments' types, or after)
++enum
++{
++    R_LE1 = 0, // at most one result
++    R_LE2, // at most two
++    R_LE0, // none
++    R_EQ0, // none, and not a vararg call either (assert)
++    R_MULT, // only a vararg call (table.unpack)
++    R_EQ1, // exactly one (select)
++    R_BYTE, // as many as the bytes the range holds, one for a vararg call (string.byte)
++};
++
++enum
++{
++    B_GC = 1, // declines while a collector step is owed (it cannot run the collector)
++    B_GCFIRST = 2, // ... before it looks at the arguments
++    B_TOSTRING = 4, // tostring: nil, booleans, numbers and strings only, the collector check for a number's string
++    B_RAWLEN = 8, // rawlen: a table or a string
++    B_SELECT = 16, // select: a number or "#"
++};
++
++struct BuiltinShape
++{
++    const char* name;
++    int8_t minparams;
++    int8_t maxparams; // -1: no limit
++    uint8_t results;
++    const char* types;
++    char rest; // 0: any
++    uint8_t flags;
++};
++
++#define BS1(name, types) {name, 1, -1, R_LE1, types, 0, 0}
++#define BS2(name, types) {name, 2, -1, R_LE1, types, 0, 0}
++#define BSR {NULL, 0, -1, R_LE1, "", 0, 0}
++
++// in LBF_* order (Bytecode.h LuauBuiltinFunction)
++const BuiltinShape kBuiltins[] = {
++    {NULL, 0, -1, R_LE1, "", 0, 0},
++    {"assert", 1, -1, R_EQ0, "", 0, 0},
++    BS1("math.abs", "n"),
++    BS1("math.acos", "n"),
++    BS1("math.asin", "n"),
++    BS2("math.atan2", "nn"),
++    BS1("math.atan", "n"),
++    BS1("math.ceil", "n"),
++    BS1("math.cosh", "n"),
++    BS1("math.cos", "n"),
++    BS1("math.deg", "n"),
++    BS1("math.exp", "n"),
++    BS1("math.floor", "n"),
++    BS2("math.fmod", "nn"),
++    {"math.frexp", 1, -1, R_LE2, "n", 0, 0},
++    BS2("math.ldexp", "nn"),
++    BS1("math.log10", "n"),
++    {"math.log", 1, -1, R_LE1, "n", 'n', 0},
++    {"math.max", 2, -1, R_LE1, "nn", 'n', 0},
++    {"math.min", 2, -1, R_LE1, "nn", 'n', 0},
++    {"math.modf", 1, -1, R_LE2, "n", 0, 0},
++    BS2("math.pow", "nn"),
++    BS1("math.rad", "n"),
++    BS1("math.sinh", "n"),
++    BS1("math.sin", "n"),
++    BS1("math.sqrt", "n"),
++    BS1("math.tanh", "n"),
++    BS1("math.tan", "n"),
++    BS2("bit32.arshift", "nn"),
++    {"bit32.band", 2, -1, R_LE1, "nn", 'n', 0},
++    BS1("bit32.bnot", "n"),
++    {"bit32.bor", 2, -1, R_LE1, "nn", 'n', 0},
++    {"bit32.bxor", 2, -1, R_LE1, "nn", 'n', 0},
++    {"bit32.btest", 2, -1, R_LE1, "nn", 'n', 0},
++    {"bit32.extract", 2, -1, R_LE1, "nn", 'n', 0},
++    BS2("bit32.lrotate", "nn"),
++    BS2("bit32.lshift", "nn"),
++    {"bit32.replace", 3, -1, R_LE1, "nnn", 'n', 0},
++    BS2("bit32.rrotate", "nn"),
++    BS2("bit32.rshift", "nn"),
++    BS1("type", ""),
++    {"string.byte", 2, -1, R_BYTE, "sn", 0, 0},
++    {"string.char", 0, 7, R_LE1, "", 'n', B_GC | B_GCFIRST},
++    BS1("string.len", "s"),
++    BS1("typeof", ""),
++    {"string.sub", 3, -1, R_LE1, "snn", 0, B_GC},
++    {"math.clamp", 3, -1, R_LE1, "nnn", 0, 0},
++    BS1("math.sign", "n"),
++    BS1("math.round", "n"),
++    {"rawset", 3, -1, R_LE1, "t", 0, 0},
++    BS2("rawget", "t"),
++    BS2("rawequal", ""),
++    {"table.insert", 2, 2, R_LE0, "t", 0, 0},
++    {"table.unpack", 1, -1, R_MULT, "t", 0, 0},
++    {"Vector3.new", 2, -1, R_LE1, "nn", 'n', 0},
++    BS1("bit32.countlz", "n"),
++    BS1("bit32.countrz", "n"),
++    {"select", 1, 1, R_EQ1, "", 0, B_SELECT},
++    {"rawlen", 1, -1, R_LE1, "", 0, B_RAWLEN},
++    BS2("bit32.extract", "n"),
++    BS1("getmetatable", ""),
++    BS2("setmetatable", "tt"),
++    {"tonumber", 1, 1, R_LE1, "", 0, 0},
++    {"tostring", 1, -1, R_LE1, "", 0, B_TOSTRING},
++    BS1("bit32.byteswap", "n"),
++    BS2("buffer.readi8", "bn"),
++    BS2("buffer.readu8", "bn"),
++    {"buffer.writeu8", 3, -1, R_LE0, "bnn", 0, 0},
++    BS2("buffer.readi16", "bn"),
++    BS2("buffer.readu16", "bn"),
++    {"buffer.writeu16", 3, -1, R_LE0, "bnn", 0, 0},
++    BS2("buffer.readi32", "bn"),
++    BS2("buffer.readu32", "bn"),
++    {"buffer.writeu32", 3, -1, R_LE0, "bnn", 0, 0},
++    BS2("buffer.readf32", "bn"),
++    {"buffer.writef32", 3, -1, R_LE0, "bnn", 0, 0},
++    BS2("buffer.readf64", "bn"),
++    {"buffer.writef64", 3, -1, R_LE0, "bnn", 0, 0},
++    BS1("vector.magnitude", "v"),
++    BS1("vector.normalize", "v"),
++    BS2("vector.cross", "vv"),
++    BS2("vector.dot", "vv"),
++    BS1("vector.floor", "v"),
++    BS1("vector.ceil", "v"),
++    BS1("vector.abs", "v"),
++    BS1("vector.sign", "v"),
++    {"vector.clamp", 3, -1, R_LE1, "vvv", 0, 0},
++    {"vector.min", 2, -1, R_LE1, "vv", 'v', 0},
++    {"vector.max", 2, -1, R_LE1, "vv", 'v', 0},
++    {"math.lerp", 3, -1, R_LE1, "nnn", 0, 0},
++    {"vector.lerp", 3, -1, R_LE1, "vvn", 0, 0},
++    BS1("math.isnan", "n"),
++    BS1("math.isinf", "n"),
++    BS1("math.isfinite", "n"),
++    // (ids 94 to 132: the integer library's and buffer.readinteger / writeinteger, removed in release 747)
++    BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR,
++    BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR,
++    BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR,
++    BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR, BSR,
++    {"table.create", 1, -1, R_LE1, "n", 0, B_GC},
++    {"table.clear", 1, -1, R_LE0, "t", 0, 0},
++    BS2("buffer.readvectorf32x2", "bn"),
++    BS2("buffer.readvectorf32x3", "bn"),
++    BS2("buffer.readvectorf32x4", "bn"), // (declines where vectors have three components)
++    {"buffer.writevectorf32x2", 3, -1, R_LE0, "bnv", 0, 0},
++    {"buffer.writevectorf32x3", 3, -1, R_LE0, "bnv", 0, 0},
++    {"buffer.writevectorf32x4", 3, -1, R_LE0, "bnv", 0, 0}, // (likewise)
++};
++
++#undef BS1
++#undef BS2
++#undef BSR
++
++const int kBuiltinCount = int(sizeof(kBuiltins) / sizeof(kBuiltins[0]));
++static_assert(sizeof(kBuiltins) / sizeof(kBuiltins[0]) == LBF_BUFFER_WRITEVECTORF32X4 + 1, "a builtin shape for each LBF_* id, in order");
++
++} // namespace
++
++struct lua_ProfileState
++{
++    global_State* g = NULL;
++    // the stepping interpreter counts instructions (else the profile only names functions for lua_profilestack)
++    bool stepping = false;
++    // work is booked (the host gave prices for the work counters' slots)
++    bool pricing = false;
++    std::vector<double> prices;
++    std::vector<int> scalars;
++    const double* hostwork = NULL;
++    const double* hostdrained = NULL;
++    double lasthost = 0;
++    lua_WorkCounters last;
++    // the instruction dispatched last, and the counts its dispatch is in: ops for a script's function, nativeops for one a code
++    // generator would compile (LUAU_PROTO_WORK_NATIVE), hostops for a host's own
++    int lastop = -1;
++    int lastbase = 0;
++    // where the next booking goes: an instruction of a function (pc -1: its native code) and its tree node, or the
++    // engine (target -1: what was charged while no instruction ran)
++    int target = -1;
++    int targetpc = 0;
++    int targetnode = 0;
++    // a C function's node (-1: none): what the next booking holds past the last instruction's own dispatch is its (a CALL
++    // reached it, or a Luau function it called returned to it)
++    int ctarget = -1;
++    // the table the instruction stepped last reaches first (an inline cache's: its operand, the environment for a global; NULL for
++    // none), and what its first touch in the frame was charged since the last booking (luaP_coldtouch): its site's firsttouch
++    LuaTable* owntable = NULL;
++    double owntouch = 0;
++    // work the counters left to a call since the last booking (luaP_uncounted): what a builtin's fast path would count
++    uint64_t callobjects = 0;
++    uint64_t callstored = 0;
++    uint64_t callrehashed = 0;
++    double enginework = 0;
++    // the frame the last step ran in
++    lua_State* lastL = NULL;
++    CallInfo* lastci = NULL;
++    std::vector<ProfFrame>* lastframes = NULL;
++    int lastnode = 0;
++    // a frame was pushed for the C function the last CALL reached: the next step in the caller's frame ends it
++    bool cframe = false;
++    // a host's own function (lua_setworkexempt) books to the script instruction that called it
++    int hosttarget = -1;
++    int hosttargetpc = 0;
++    int hosttargetnode = 0;
++    // the node a thread's outermost frame hangs from: the root, or the current phase's node (lua_profilephase)
++    int phaseroot = 0;
++    // the phase what runs belongs to (lua_profilephase): a cache or builtin site keeps a record for each phase it ran in
++    int phase = 0;
++    // each chunk's functions are registered as it loads (lua_profilechunks)
++    bool loadchunks = false;
++    // the names a host's tools' chunks begin with (lua_profiletoolchunks)
++    std::vector<std::string> toolprefixes;
++    // the interpreter's entries while a profile exists, innermost last
++    std::vector<ProfEntry> entries;
++    // native code ran: any counter may move across a frame change
++    bool nativeseen = false;
++    // an outcome the next step tells
++    Pending pending;
++    // tables that rehashed since the profile began (a pending insert's outcome)
++    uint64_t rehashes = 0;
++    std::vector<ProfFunction> functions;
++    std::vector<ProfCFunction> cfunctions;
++    std::unordered_map<CFunctionKey, int, CFunctionKeyHash> cfunctionids;
++    std::vector<ProfNode> nodes;
++    std::unordered_map<NodeKey, int, NodeKeyHash> children;
++    std::unordered_map<lua_State*, std::vector<ProfFrame>> threads;
++    // while stepping, every function of a chunk is registered when the first one is seen (by the chunk's source), so a
++    // function's copies inlined into another are known by the lines they carry even when it never runs itself
++    std::vector<ProfChunk> chunks;
++    std::unordered_map<std::string, int> chunkids;
++    // whether a function's own instructions hold a copy of another's (inlined into it): (function << 32 | other) -> yes
++    std::unordered_map<uint64_t, bool> inlinedin;
++    // names (C functions, the types a metamethod served), by id
++    std::vector<std::string> names;
++    std::unordered_map<std::string, int> nameids;
++    std::unordered_map<const TString*, int> stringnames;
++    // C functions by where the globals hold them (bare, or in a library table: table.sort): the tables of globals read so far (a
++    // script's environment, the shared globals its metatable leads to, the main thread's)
++    std::unordered_set<LuaTable*> scopes;
++    // (by the closure: a binding library makes every host function one C function with the host's closure in an upvalue)
++    std::unordered_map<Closure*, std::pair<lua_CFunction, int>> libraries;
++    std::unordered_map<std::pair<const void*, const void*>, MethodName, PairHash> methodnames;
++    std::vector<NameCall> namecalls;
++    // objects marked with lua_profilemark
++    void (*freed)(void* ud, void* block) = NULL;
++    void* freedud = NULL;
++    // tables that rehashed (lua_setprofilerehash)
++    void (*rehash)(void* ud, lua_State* L, void* table, int oldarray, int oldnodes, int newarray, int newnodes, int keys, int script) = NULL;
++    void* rehashud = NULL;
++    // the interpreter entered and left (lua_setprofilevm)
++    void (*vm)(void* ud, lua_State* L, int entered) = NULL;
++    void* vmud = NULL;
++};
++
++static lua_ProfileState* stateof(lua_State* L)
++{
++    lua_ProfileState* s = luaP_state;
++    return s && s->g == L->global ? s : NULL;
++}
++
++bool luaP_stepping(lua_State* L)
++{
++    lua_ProfileState* s = luaP_state;
++    return s && s->stepping && s->g == L->global;
++}
++
++bool luaP_native(lua_State* L)
++{
++    return luaP_stepping(L);
++}
++
++static int nameid(lua_ProfileState* s, const std::string& text)
++{
++    auto found = s->nameids.find(text);
++    if (found != s->nameids.end())
++        return found->second;
++    s->names.push_back(text);
++    int id = int(s->names.size() - 1);
++    s->nameids.emplace(text, id);
++    return id;
++}
++
++static int nameid(lua_ProfileState* s, const TString* ts)
++{
++    auto found = s->stringnames.find(ts);
++    if (found != s->stringnames.end() && s->names[found->second].size() == ts->len && memcmp(s->names[found->second].data(), getstr(ts), ts->len) == 0)
++        return found->second;
++    int id = nameid(s, std::string(getstr(ts), ts->len));
++    s->stringnames[ts] = id;
++    return id;
++}
++
++// a value's type as a profile names it: a vector by the host's name for it, a userdata by its metatable's __type (read
++// without a lookup by object: lua_settypeofnames' table is keyed by objects)
++static const TString* typenameof(lua_State* L, const TValue* o)
++{
++    if (ttisvector(o) && L->global->vectortypename)
++        return L->global->vectortypename;
++    return luaT_objtypenamestr(L, o);
++}
++
++static int functionof(lua_ProfileState* s, Proto* p)
++{
++    uintptr_t id = uintptr_t(p->userdata);
++    if (id != 0 && id <= s->functions.size() && s->functions[id - 1].proto == p)
++        return int(id - 1);
++
++    ProfFunction f;
++    f.proto = p;
++    char buf[LUA_IDSIZE];
++    f.source = p->source ? luaO_chunkid(buf, sizeof(buf), getstr(p->source), p->source->len) : "?";
++    if (p->debugname)
++        f.name = getstr(p->debugname);
++    f.linedefined = p->linedefined;
++    f.flags = ((p->flags & LUAU_PROTO_WORK_EXEMPT) ? LUA_PROFILE_EXEMPT : 0) | (p->execdata ? LUA_PROFILE_NATIVE : 0);
++    f.code.assign(p->code, p->code + p->sizecode);
++    f.lines.resize(p->sizecode);
++    f.lastline = p->linedefined;
++    for (int pc = 0; pc < p->sizecode; ++pc)
++    {
++        f.lines[pc] = luaG_getline(p, pc);
++        f.lastline = std::max(f.lastline, f.lines[pc]);
++    }
++    if (s->stepping)
++    {
++        f.counts.assign(p->sizecode, 0);
++        f.work.assign(p->sizecode, 0.0);
++    }
++    std::string source = p->source ? std::string(getstr(p->source), p->source->len) : std::string();
++    auto known = s->chunkids.find(source);
++    if (known == s->chunkids.end())
++    {
++        known = s->chunkids.emplace(source, int(s->chunks.size())).first;
++        s->chunks.emplace_back();
++    }
++    f.chunk = known->second;
++    s->functions.push_back(std::move(f));
++    p->userdata = (void*)uintptr_t(s->functions.size());
++    int index = int(s->functions.size() - 1);
++    ProfChunk& chunk = s->chunks[s->functions[index].chunk];
++    chunk.functions.push_back(index);
++    chunk.dirty = true;
++    // (the functions it defines: one inlined elsewhere is known by its lines before, or without, running itself)
++    for (int i = 0; i < p->sizep; ++i)
++        functionof(s, p->p[i]);
++    return index;
++}
++
++// the innermost registered function of a chunk carrying each line
++static const std::vector<int>& chunkowners(lua_ProfileState* s, ProfChunk& chunk)
++{
++    if (!chunk.dirty)
++        return chunk.owner;
++    chunk.dirty = false;
++    std::vector<int> bysize = chunk.functions;
++    std::stable_sort(
++        bysize.begin(),
++        bysize.end(),
++        [s](int a, int b)
++        {
++            return s->functions[a].lastline - s->functions[a].linedefined > s->functions[b].lastline - s->functions[b].linedefined;
++        }
++    );
++    int last = 0;
++    for (int id : bysize)
++        last = std::max(last, s->functions[id].lastline);
++    chunk.owner.assign(size_t(last) + 1, -1);
++    // (larger first, so a nested function's lines end as its own)
++    for (int id : bysize)
++        for (int line = std::max(0, s->functions[id].linedefined); line <= s->functions[id].lastline; ++line)
++            chunk.owner[line] = id;
++    return chunk.owner;
++}
++
++static bool closureop(int op)
++{
++    return op == LOP_NEWCLOSURE || op == LOP_DUPCLOSURE || op == LOP_CAPTURE;
++}
++
++// whether `function`'s own instructions carry a line of `other`'s (other than creating its closure): `other` was inlined into
++// it, so a copy of `function` inlined elsewhere holds copies of `other`
++static bool inlinedinto(lua_ProfileState* s, int function, int other)
++{
++    uint64_t key = (uint64_t(uint32_t(function)) << 32) | uint32_t(other);
++    auto known = s->inlinedin.find(key);
++    if (known != s->inlinedin.end())
++        return known->second;
++    const ProfFunction& f = s->functions[function];
++    const ProfFunction& o = s->functions[other];
++    bool inlined = false;
++    for (size_t pc = 0; pc < f.code.size() && !inlined; ++pc)
++        inlined = f.lines[pc] >= o.linedefined && f.lines[pc] <= o.lastline && !closureop(LUAU_INSN_OP(f.code[pc]));
++    s->inlinedin.emplace(key, inlined);
++    return inlined;
++}
++
++// the copies of other functions inlined into `function`: runs of its instructions on another function's lines (a function
++// enclosing it aside). A copy of a function inlined into the copied one sits inside its copy; the same instructions on the
++// same lines again right after a copy are the next copy of that function
++static void findinlines(lua_ProfileState* s, int function)
++{
++    ProfFunction& f = s->functions[function]; // (nothing below registers a function: the reference stays valid)
++    f.inlinesfound = true;
++    if (f.chunk < 0)
++        return;
++    const std::vector<int>& owner = chunkowners(s, s->chunks[f.chunk]);
++    int n = int(f.code.size());
++    std::vector<int> ownerof(n, -1);
++    bool any = false;
++    for (int pc = 0; pc < n; ++pc)
++    {
++        int line = f.lines[pc];
++        if (line < 0 || size_t(line) >= owner.size())
++            continue;
++        int o = owner[line];
++        if (o < 0 || o == function)
++            continue;
++        const ProfFunction& other = s->functions[o];
++        if (other.linedefined <= f.linedefined && f.lastline <= other.lastline)
++            continue;
++        ownerof[pc] = o;
++        any = true;
++    }
++    if (!any)
++        return;
++    // a closure's creation is the defining function's own, and so is the rest of the statement creating it that lies on the
++    // closure's first or last line, next to it (the call it is an argument of, `function a.b()`'s store, a `return function`)
++    for (int pc = 0; pc < n; ++pc)
++    {
++        int op = LUAU_INSN_OP(f.code[pc]);
++        if (op != LOP_NEWCLOSURE && op != LOP_DUPCLOSURE)
++            continue;
++        ownerof[pc] = -1;
++        int d = LUAU_INSN_D(f.code[pc]);
++        Proto* created = NULL;
++        if (op == LOP_NEWCLOSURE && d >= 0 && d < f.proto->sizep)
++            created = f.proto->p[d];
++        else if (op == LOP_DUPCLOSURE && d >= 0 && d < f.proto->sizek && ttisfunction(&f.proto->k[d]) && !clvalue(&f.proto->k[d])->isC)
++            created = clvalue(&f.proto->k[d])->l.p;
++        uintptr_t id = created ? uintptr_t(created->userdata) : 0;
++        if (id == 0 || id > s->functions.size() || s->functions[id - 1].proto != created)
++            continue;
++        int q = int(id - 1);
++        int first = s->functions[q].linedefined;
++        int last = s->functions[q].lastline;
++        for (int k = pc - 1; k >= 0 && ownerof[k] == q && (f.lines[k] == first || f.lines[k] == last); --k)
++            ownerof[k] = -1;
++        for (int k = pc + 1; k < n && (LUAU_INSN_OP(f.code[k]) == LOP_CAPTURE || (ownerof[k] == q && (f.lines[k] == first || f.lines[k] == last))); ++k)
++            ownerof[k] = -1;
++    }
++    std::vector<int> open;
++    for (int pc = 0; pc < n; ++pc)
++    {
++        int o = ownerof[pc];
++        while (!open.empty())
++        {
++            int top = f.inlines[open.back()].function;
++            if (o >= 0 && (o == top || inlinedinto(s, top, o)))
++                break;
++            f.inlines[open.back()].lastpc = pc - 1;
++            open.pop_back();
++        }
++        if (o < 0)
++            continue;
++        if (!open.empty() && f.inlines[open.back()].function == o)
++        {
++            lua_ProfileInline& top = f.inlines[open.back()];
++            int length = pc - top.firstpc;
++            bool again = length > 0 && pc + length <= n;
++            for (int i = 0; again && i < length; ++i)
++                again = LUAU_INSN_OP(f.code[top.firstpc + i]) == LUAU_INSN_OP(f.code[pc + i]) && f.lines[top.firstpc + i] == f.lines[pc + i];
++            if (!again)
++                continue;
++            top.lastpc = pc - 1;
++            int parent = top.parent;
++            open.pop_back();
++            f.inlines.push_back(lua_ProfileInline{o, pc, pc, parent, 0});
++            open.push_back(int(f.inlines.size() - 1));
++            continue;
++        }
++        f.inlines.push_back(lua_ProfileInline{o, pc, pc, open.empty() ? -1 : open.back(), 0});
++        open.push_back(int(f.inlines.size() - 1));
++    }
++    while (!open.empty())
++    {
++        f.inlines[open.back()].lastpc = n - 1;
++        open.pop_back();
++    }
++    if (f.inlines.empty())
++        return;
++    // (a copy comes after the one it sits in, so the innermost is written last)
++    f.inlineof.assign(n, 0);
++    for (size_t i = 0; i < f.inlines.size(); ++i)
++        for (int pc = f.inlines[i].firstpc; pc <= f.inlines[i].lastpc; ++pc)
++            f.inlineof[pc] = int(i + 1);
++}
++
++// counts the copies `at` enters: the ones it sits in that the frame's previous instruction did not (a call made inside a copy
++// returns to its frame's last instruction, still inside; a loop inside a copy jumps within it)
++static void enterinlines(lua_ProfileState* s, ProfFunction& f, int at)
++{
++    ProfFrame* frame = (s->lastframes && !s->lastframes->empty()) ? &s->lastframes->back() : NULL;
++    int prev = frame ? frame->lastpc : -1;
++    if (frame)
++        frame->lastpc = at;
++    int from = (prev >= 0 && size_t(prev) < f.inlineof.size()) ? f.inlineof[prev] : 0;
++    for (int copy = f.inlineof[at]; copy != 0; copy = f.inlines[copy - 1].parent + 1)
++    {
++        bool inside = false;
++        for (int c = from; c != 0 && !inside; c = f.inlines[c - 1].parent + 1)
++            inside = c == copy;
++        if (inside)
++            break;
++        f.inlines[copy - 1].entries++;
++    }
++}
++
++// C functions by where the globals hold them: bare (print), or in a table the globals hold (table.sort, Instance.new), the table's
++// name taking precedence. `scope` is a table of globals (a script's environment), read with the tables its metatable's __index
++// leads to (the shared globals behind it); each is read once (the engine has set its globals by the time scripts call)
++static void readscope(lua_ProfileState* s, LuaTable* scope)
++{
++    for (int level = 0; scope && level < 4; ++level)
++    {
++        if (!s->scopes.insert(scope).second)
++            return;
++        if (scope->node != &luaH_dummynode)
++        {
++            for (int i = 0; i < sizenode(scope); ++i)
++            {
++                const LuaNode& n = scope->node[i];
++                if (ttisstring(&n.key) && ttisfunction(&n.val) && clvalue(&n.val)->isC)
++                    s->libraries.emplace(clvalue(&n.val), std::make_pair(clvalue(&n.val)->c.f, nameid(s, tsvalue(&n.key))));
++            }
++            for (int i = 0; i < sizenode(scope); ++i)
++            {
++                const LuaNode& n = scope->node[i];
++                if (!ttisstring(&n.key) || !ttistable(&n.val) || hvalue(&n.val) == scope)
++                    continue;
++                LuaTable* library = hvalue(&n.val);
++                if (library->node == &luaH_dummynode)
++                    continue;
++                std::string prefix = std::string(svalue(&n.key)) + ".";
++                for (int j = 0; j < sizenode(library); ++j)
++                {
++                    const LuaNode& m = library->node[j];
++                    if (ttisstring(&m.key) && ttisfunction(&m.val) && clvalue(&m.val)->isC)
++                        s->libraries[clvalue(&m.val)] = std::make_pair(clvalue(&m.val)->c.f, nameid(s, prefix + svalue(&m.key)));
++                }
++            }
++        }
++        // (a string key's lookup: no object is given a hash id)
++        const TValue* index = scope->metatable ? luaH_getstr(scope->metatable, s->g->tmname[TM_INDEX]) : NULL;
++        scope = index && ttistable(index) ? hvalue(index) : NULL;
++    }
++}
++
++static int cfunctionid(lua_ProfileState* s, lua_CFunction f, int name)
++{
++    CFunctionKey key = {f, name};
++    auto found = s->cfunctionids.find(key);
++    if (found != s->cfunctionids.end())
++        return found->second;
++    s->cfunctions.push_back(ProfCFunction{name});
++    int id = int(s->cfunctions.size() - 1);
++    s->cfunctionids.emplace(key, id);
++    return id;
++}
++
++// a C function's name: where the globals hold it (the caller's environment `env` read first, when known), else the method a
++// NAMECALL looked up (`method`, a name id, -1 for none), else its own debug name, else `?@<chunk>:<line>`, the call site that
++// reached it (`caller` and `callpc`, when a Luau function called it), so unnamed functions (an empty name is none) read apart
++static int cnameof(lua_ProfileState* s, Closure* cl, int method, LuaTable* env, Proto* caller = NULL, int callpc = 0)
++{
++    if (env)
++        readscope(s, env);
++    readscope(s, s->g->mainthread->gt);
++    // (the closure the globals held, checked by its code: a freed closure's address can be another's)
++    auto library = s->libraries.find(cl);
++    if (library != s->libraries.end() && library->second.first == cl->c.f)
++        return library->second.second;
++    if (method >= 0)
++        return method;
++    if (cl->c.debugname && cl->c.debugname->len > 0)
++        return nameid(s, cl->c.debugname);
++    if (caller && caller->source)
++        return nameid(s, std::string("?@") + getstr(caller->source) + ":" + std::to_string(luaG_getline(caller, callpc)));
++    return nameid(s, std::string("?"));
++}
++
++// the userdata a C function's frame holds as its first argument, NULL for none
++static const TValue* selfof(const Closure* cl, const CallInfo* ci)
++{
++    if (!cl->isC || ci->func + 1 >= ci->top)
++        return NULL;
++    const TValue* self = ci->func + 1;
++    // (an engine function's trampoline calls its body with the body put below the arguments: the userdata is the next slot)
++    if (ttisfunction(self) && cl->nupvalues > 0 && ttisfunction(&cl->c.upvals[0]) && clvalue(self) == clvalue(&cl->c.upvals[0]) && self + 1 < ci->top)
++        self++;
++    return ttisuserdata(self) ? self : NULL;
++}
++
++// the metamethod of its first argument, a userdata, that the C function `cl` a frame holds is, NULL for none: by its debug name
++// (__index, __newindex, ...), else, for one with no name, as debug.info reads those of a client's types, by the userdata's
++// metatable holding that very function. Reads only, so an allocation callback can ask
++static const TString* metamethodof(global_State* g, Closure* cl, const CallInfo* ci)
++{
++    const TValue* self = selfof(cl, ci);
++    if (!self)
++        return NULL;
++    if (cl->c.debugname && cl->c.debugname->len > 0)
++        return strncmp(getstr(cl->c.debugname), "__", 2) == 0 ? cl->c.debugname : NULL;
++    LuaTable* metatable = uvalue(self)->metatable;
++    if (!metatable)
++        return NULL;
++    for (TMS event : {TM_INDEX, TM_NEWINDEX, TM_NAMECALL})
++    {
++        const TValue* held = luaH_getstr(metatable, g->tmname[event]);
++        if (ttisfunction(held) && clvalue(held) == cl)
++            return g->tmname[event];
++    }
++    return NULL;
++}
++
++const char* lua_metamethodname(lua_State* L, int level)
++{
++    if (level < 0 || level >= int(L->ci - L->base_ci))
++        return NULL;
++    const CallInfo* ci = L->ci - level;
++    const TString* name = ttisfunction(ci->func) ? metamethodof(L->global, clvalue(ci->func), ci) : NULL;
++    return name ? getstr(name) : NULL;
++}
++
++// a C function a frame holds, named with the environment of the Luau function below it (its caller's globals), when there is one;
++// a metamethod of a userdata ([metamethodof]) by its type too
++static int cfunctionof(lua_ProfileState* s, Closure* cl, CallInfo* ci, CallInfo* base)
++{
++    LuaTable* env = NULL;
++    if (ci && ci > base && ttisfunction((ci - 1)->func) && !clvalue((ci - 1)->func)->isC)
++        env = clvalue((ci - 1)->func)->env;
++    int method = -1;
++    if (const TString* metamethod = ci ? metamethodof(s->g, cl, ci) : NULL)
++    {
++        const TString* type = luaT_objtypenamestr(s->g->mainthread, selfof(cl, ci));
++        method = nameid(s, std::string(getstr(type), type->len) + "." + getstr(metamethod));
++    }
++    // (the Luau function below it called it: its call site names an unnamed one)
++    Proto* caller = NULL;
++    int callpc = 0;
++    if (env && !((ci - 1)->flags & LUA_CALLINFO_NATIVE))
++    {
++        caller = clvalue((ci - 1)->func)->l.p;
++        callpc = pcRel((ci - 1)->savedpc, caller);
++    }
++    int name = cnameof(s, cl, method, env, caller, callpc);
++    // (one nothing names that a C function called, so no call site names it either: the body an engine function's trampoline
++    // runs, the fallback an Instance's metamethod calls; it does that function's work, and is booked as it)
++    if (!caller && ci && ci > base && ttisfunction((ci - 1)->func) && clvalue((ci - 1)->func)->isC && s->names[name] == "?")
++        return cfunctionof(s, clvalue((ci - 1)->func), ci - 1, base);
++    return cfunctionid(s, cl->c.f, name);
++}
++
++// "<type>:<method>" for a NAMECALL on a value of type `type`
++static int methodnameof(lua_ProfileState* s, const TString* type, const TString* method)
++{
++    std::pair<const void*, const void*> key = {type, method};
++    auto found = s->methodnames.find(key);
++    if (found != s->methodnames.end() && found->second.type == getstr(type) && found->second.method == getstr(method))
++        return found->second.name;
++    MethodName entry = {getstr(type), getstr(method), 0};
++    entry.name = nameid(s, entry.type + ":" + entry.method);
++    s->methodnames[key] = entry;
++    return entry.name;
++}
++
++static int child(lua_ProfileState* s, int parent, int function, int callpc)
++{
++    NodeKey key = {parent, function, callpc};
++    auto found = s->children.find(key);
++    if (found != s->children.end())
++        return found->second;
++    ProfNode node = {parent, function, callpc, 0, 0, 0.0};
++    s->nodes.push_back(node);
++    int id = int(s->nodes.size() - 1);
++    s->children.emplace(key, id);
++    return id;
++}
++
++// the tree node of L's current frame, from the frames this thread showed before (an error may have unwound frames, a
++// C function may have called a function again at the same depth: a frame that returned or holds another function goes)
++static void reconcile(lua_ProfileState* s, lua_State* L)
++{
++    std::vector<ProfFrame>* frames = (L == s->lastL && s->lastframes) ? s->lastframes : &s->threads[L];
++    int depth = int(L->ci - L->base_ci);
++    while (!frames->empty())
++    {
++        ProfFrame& top = frames->back();
++        if (top.depth > depth || top.returning)
++        {
++            frames->pop_back();
++            continue;
++        }
++        CallInfo* ci = L->base_ci + top.depth;
++        if (!ttisfunction(ci->func) || clvalue(ci->func) != top.cl)
++        {
++            frames->pop_back();
++            continue;
++        }
++        break;
++    }
++    int parent = frames->empty() ? s->phaseroot : frames->back().node;
++    for (int d = frames->empty() ? 0 : frames->back().depth + 1; d <= depth; ++d)
++    {
++        CallInfo* ci = L->base_ci + d;
++        if (!ttisfunction(ci->func))
++            continue;
++        Closure* cl = clvalue(ci->func);
++        int function = cl->isC ? -2 - cfunctionof(s, cl, ci, L->base_ci) : functionof(s, cl->l.p);
++        int callpc = -1;
++        if (d > 0)
++        {
++            CallInfo* up = ci - 1;
++            if (isLua(up) && !(up->flags & LUA_CALLINFO_NATIVE))
++                callpc = pcRel(up->savedpc, ci_func(up)->l.p);
++        }
++        int node = child(s, parent, function, callpc);
++        s->nodes[node].calls++;
++        frames->push_back(ProfFrame{d, cl, node, false, -1});
++        parent = node;
++    }
++    s->lastL = L;
++    s->lastci = L->ci;
++    s->lastframes = frames;
++    s->lastnode = frames->empty() ? 0 : frames->back().node;
++    s->hosttarget = -1;
++    for (auto it = frames->rbegin(); it != frames->rend(); ++it)
++    {
++        if (it->cl->isC || (it->cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
++            continue;
++        Proto* p = it->cl->l.p;
++        CallInfo* ci = L->base_ci + it->depth;
++        s->hosttarget = functionof(s, p);
++        s->hosttargetpc = (ci->flags & LUA_CALLINFO_NATIVE) ? -1 : pcRel(ci->savedpc, p);
++        s->hosttargetnode = it->node;
++        break;
++    }
++}
++
++static void add(lua_ProfileState* s, double delta)
++{
++    if (s->target >= 0)
++    {
++        ProfFunction& f = s->functions[s->target];
++        if (s->targetpc >= 0 && size_t(s->targetpc) < f.work.size())
++            f.work[s->targetpc] += delta;
++        else
++            f.nativework += delta;
++        s->nodes[s->targetnode].work += delta;
++    }
++    else
++    {
++        s->enginework += delta;
++    }
++}
++
++// the builtin site whose fallback (the instructions a declined call runs: builtinsite marks them) holds the instruction at `at`:
++// its record for the call-tree node and phase the fast call ran in; NULL for none
++static uint64_t sitekey(int pc, int node, int phase);
++static lua_ProfileBuiltinSite* fallbacksite(ProfFunction& f, int at, int node, int phase)
++{
++    if (at < 0 || size_t(at) >= f.fallbackof.size() || f.fallbackof[at] == 0)
++        return NULL;
++    int fast = f.fallbackof[at] - 1;
++    int slot = f.siteof[fast];
++    if (slot < 0 && f.builtinsites[-slot - 1].node == node && f.builtinsites[-slot - 1].phase == phase)
++        return &f.builtinsites[-slot - 1];
++    auto found = f.sitekeys.find(sitekey(fast, node, phase));
++    return found != f.sitekeys.end() && found->second < 0 ? &f.builtinsites[-found->second - 1] : NULL;
++}
++
++// books what the work counters and the host's charges moved since the last booking: the instruction dispatched since
++// (one count in its function's instruction array) and what it did (allocations, calls, the host's charges); while a C
++// function's node is the target, what it did past the instruction's own dispatch is that function's
++static void book(lua_ProfileState* s, lua_State* L)
++{
++    if (!s->pricing)
++        return;
++    double dispatch = 0;
++    double rest = 0;
++    if (s->hostwork && s->hostdrained)
++    {
++        double host = *s->hostwork + *s->hostdrained;
++        rest = host - s->lasthost;
++        s->lasthost = host;
++    }
++    const uint64_t* now = reinterpret_cast<const uint64_t*>(&s->g->work);
++    uint64_t* last = reinterpret_cast<uint64_t*>(&s->last);
++    if (s->nativeseen && (L != s->lastL || L->ci != s->lastci))
++    {
++        // (native code may have run since the last step and moved any instruction count)
++        for (int i = 0; i < LOP__COUNT; ++i)
++        {
++            for (int base : {kOpsSlot, kHostOpsSlot, kNativeOpsSlot})
++            {
++                int slot = base + i;
++                if (now[slot] != last[slot])
++                {
++                    dispatch += s->prices[slot] * double(int64_t(now[slot] - last[slot]));
++                    last[slot] = now[slot];
++                }
++            }
++        }
++    }
++    else if (s->lastop >= 0)
++    {
++        int slot = s->lastbase + s->lastop;
++        if (now[slot] != last[slot])
++        {
++            dispatch += s->prices[slot] * double(int64_t(now[slot] - last[slot]));
++            last[slot] = now[slot];
++        }
++    }
++    // (of it, what a builtin's fast path would count too: a new string, a number made a string; and the allocations the counters
++    // left to a call, which the fast path counts as its own)
++    double fastwork = double(s->callobjects) * s->prices[kObjectsSlot] + double(s->callstored) * s->prices[kStoredSlot] +
++                      double(s->callrehashed) * s->prices[kRehashedSlot];
++    s->callobjects = 0;
++    s->callstored = 0;
++    s->callrehashed = 0;
++    for (int slot : s->scalars)
++    {
++        if (now[slot] != last[slot])
++        {
++            double charge = s->prices[slot] * double(int64_t(now[slot] - last[slot]));
++            rest += charge;
++            if (slot == kNewStringsSlot || slot == kNumToStrSlot)
++                fastwork += charge;
++            last[slot] = now[slot];
++        }
++    }
++    // (a declined builtin call's fallback: its instructions' charges, and what the function its CALL reached was charged, are its
++    // site's too: the host's own Luau books to that CALL, a C function to its node, which hangs under the caller's at the CALL)
++    if ((dispatch + rest != 0 || fastwork != 0) && s->target >= 0 && s->targetpc >= 0)
++    {
++        if (lua_ProfileBuiltinSite* site = fallbacksite(s->functions[s->target], s->targetpc, s->targetnode, s->phase))
++        {
++            site->charged += s->ctarget >= 0 ? dispatch : dispatch + rest;
++            if (s->ctarget < 0)
++                site->fastequivalent += fastwork;
++        }
++    }
++    if ((rest != 0 || fastwork != 0) && s->ctarget >= 0)
++    {
++        const ProfNode& node = s->nodes[s->ctarget];
++        int caller = node.parent >= 0 ? s->nodes[node.parent].function : -1;
++        if (caller >= 0)
++            if (lua_ProfileBuiltinSite* site = fallbacksite(s->functions[caller], node.callpc, node.parent, s->phase))
++            {
++                site->charged += rest;
++                site->fastequivalent += fastwork;
++            }
++    }
++    if (s->ctarget >= 0)
++    {
++        if (dispatch != 0)
++            add(s, dispatch);
++        if (rest != 0)
++            s->nodes[s->ctarget].work += rest;
++    }
++    else if (dispatch + rest != 0)
++    {
++        add(s, dispatch + rest);
++        // (an instruction with an inline cache: what it was charged past its dispatch is its site's, in the phase it ran in)
++        if (rest != 0 && s->target >= 0 && s->targetpc >= 0)
++        {
++            ProfFunction& f = s->functions[s->target];
++            if (size_t(s->targetpc) < f.siteof.size() && f.siteof[s->targetpc] > 0)
++            {
++                lua_ProfileCacheSite& site = f.cachesites[f.siteof[s->targetpc] - 1];
++                site.charged += rest;
++                site.firsttouch += s->owntouch;
++            }
++        }
++    }
++    s->owntouch = 0;
++}
++
++static bool slothit(LuaNode* n, const TValue* kv)
++{
++    return ttisstring(gkey(n)) && tsvalue(gkey(n)) == tsvalue(kv) && !ttisnil(gval(n));
++}
++
++// a site record's key: its instruction, the call-tree node and the phase it ran in
++static uint64_t sitekey(int pc, int node, int phase)
++{
++    return (uint64_t(uint32_t(node)) << 32) | (uint64_t(uint32_t(pc) & 0xffffff) << 8) | uint64_t(uint32_t(phase) & 0xff);
++}
++
++// the site of an instruction with an inline cache, made the first time it runs in a call-tree node and phase (a record for each
++// it runs in; phase -1: the record it ran with last)
++static lua_ProfileCacheSite& cachesite(ProfFunction& f, int pc, int op, int key, int phase = -1, int node = 0)
++{
++    if (f.siteof.empty())
++        f.siteof.assign(f.code.size(), 0);
++    int& slot = f.siteof[pc];
++    bool same = slot > 0 && (phase < 0 || (f.cachesites[slot - 1].phase == phase && f.cachesites[slot - 1].node == node));
++    if (!same)
++    {
++        uint64_t k = sitekey(pc, phase < 0 ? 0 : node, phase < 0 ? 0 : phase);
++        auto found = f.sitekeys.find(k);
++        if (found != f.sitekeys.end() && found->second > 0)
++        {
++            slot = found->second;
++        }
++        else
++        {
++            lua_ProfileCacheSite site;
++            memset(&site, 0, sizeof(site));
++            site.pc = pc;
++            site.key = key;
++            site.phase = phase < 0 ? 0 : phase;
++            site.node = phase < 0 ? 0 : node;
++            for (int i = 0; i < LUA_PROFILE_HANDLERS; ++i)
++                site.handlers[i] = -1;
++            f.cachesites.push_back(site);
++            slot = int(f.cachesites.size());
++            f.sitekeys[k] = slot;
++        }
++    }
++    lua_ProfileCacheSite& site = f.cachesites[slot - 1];
++    site.op = op;
++    return site;
++}
++
++// the site of a builtin call, made the first time it runs in a call-tree node and phase (a record for each it runs in)
++static lua_ProfileBuiltinSite& builtinsite(ProfFunction& f, int pc, int builtin, int phase, int node)
++{
++    if (f.siteof.empty())
++        f.siteof.assign(f.code.size(), 0);
++    // (its fallback's instructions: from the fast call's next to the CALL it skips, which a declined call runs)
++    if (f.siteof[pc] == 0)
++    {
++        if (f.fallbackof.empty())
++            f.fallbackof.assign(f.code.size(), 0);
++        Instruction insn = f.code[pc];
++        int call = pc + 1 + int(LUAU_INSN_C(insn));
++        for (int at = pc + Luau::getOpLength(LuauOpcode(LUAU_INSN_OP(insn))); at <= call && size_t(at) < f.code.size(); ++at)
++            if (f.fallbackof[at] == 0)
++                f.fallbackof[at] = pc + 1;
++    }
++    int& slot = f.siteof[pc];
++    if (slot >= 0 || f.builtinsites[-slot - 1].phase != phase || f.builtinsites[-slot - 1].node != node)
++    {
++        uint64_t k = sitekey(pc, node, phase);
++        auto found = f.sitekeys.find(k);
++        if (found != f.sitekeys.end() && found->second < 0)
++        {
++            slot = found->second;
++        }
++        else
++        {
++            lua_ProfileBuiltinSite site;
++            memset(&site, 0, sizeof(site));
++            site.pc = pc;
++            site.phase = phase;
++            site.node = node;
++            f.builtinsites.push_back(site);
++            slot = -int(f.builtinsites.size());
++            f.sitekeys[k] = slot;
++        }
++    }
++    lua_ProfileBuiltinSite& site = f.builtinsites[-slot - 1];
++    site.builtin = builtin;
++    return site;
++}
++
++// a NOTTABLE outcome's type: one of the site's first named types, else the last slot's "others" (-2)
++static void addhandler(lua_ProfileCacheSite& site, int type)
++{
++    for (int i = 0; i < LUA_PROFILE_HANDLERS - 1; ++i)
++    {
++        if (site.handlers[i] == type || site.handlers[i] == -1)
++        {
++            site.handlers[i] = type;
++            site.handlercounts[i]++;
++            return;
++        }
++    }
++    int last = LUA_PROFILE_HANDLERS - 1;
++    if (site.handlers[last] == -1 || site.handlers[last] == type)
++        site.handlers[last] = type;
++    else
++        site.handlers[last] = -2;
++    site.handlercounts[last]++;
++}
++
++// the key an instruction with an inline cache uses (a name id, -1 for none): a table key, a method, a global, an import's path
++static int keyof(lua_ProfileState* s, Closure* cl, const Instruction* pc, int op)
++{
++    TValue* k = cl->l.p->k;
++    int sizek = cl->l.p->sizek;
++    uint32_t aux = pc[1];
++    switch (op)
++    {
++    case LOP_GETIMPORT:
++    {
++        // (AUX: the path's length in its top two bits, then up to three constants' indices of ten bits each)
++        int count = int(aux >> 30);
++        std::string path;
++        for (int i = 0; i < count; ++i)
++        {
++            int index = int((aux >> (20 - 10 * i)) & 1023);
++            if (index >= sizek || !ttisstring(&k[index]))
++                return -1;
++            if (i > 0)
++                path += ".";
++            path += svalue(&k[index]);
++        }
++        return path.empty() ? -1 : nameid(s, path);
++    }
++    case LOP_GETUDATAKS:
++    case LOP_SETUDATAKS:
++    case LOP_NAMECALLUDATA:
++        aux = LUAU_INSN_AUX_KV16(aux);
++        break;
++    }
++    return int(aux) < sizek && ttisstring(&k[aux]) ? nameid(s, tsvalue(&k[aux])) : -1;
++}
++
++static void outcome(ProfFunction& f, int pc, int op, int what, int depth = 0, int handler = -1)
++{
++    lua_ProfileCacheSite& site = cachesite(f, pc, op, -1);
++    site.outcomes[what]++;
++    // (the __index / __newindex tables a walk consulted)
++    if (depth > 0 && what == LUA_PROFILE_METATABLE)
++        site.depths[std::min(depth, LUA_PROFILE_DEPTHS) - 1]++;
++    if (handler >= 0)
++        addhandler(site, handler);
++}
++
++// How a get of `key` ends past the indexed table's own lookup, read as luaV_gettable walks it from that table's metatable
++// `mt`: absent when it has no __index (nothing else is looked at); else the __index tables consulted (`depth`) to the one
++// holding the key (`found`) or the chain's end, or an __index function
++static int getchain(lua_State* L, LuaTable* mt, TString* key, int* depth, bool* found)
++{
++    *found = false;
++    const TValue* tm = fasttm(L, mt, TM_INDEX);
++    if (!tm)
++        return LUA_PROFILE_ABSENT;
++    for (int d = 1; d <= kMaxChain; ++d)
++    {
++        *depth = d;
++        if (ttisfunction(tm))
++            return LUA_PROFILE_METAFUNCTION;
++        const TValue* next = NULL;
++        if (ttistable(tm))
++        {
++            LuaTable* h = hvalue(tm);
++            if (!ttisnil(luaH_getstr(h, key)))
++            {
++                *found = true;
++                return LUA_PROFILE_METATABLE;
++            }
++            next = fasttm(L, h->metatable, TM_INDEX);
++            if (!next)
++                return LUA_PROFILE_METATABLE;
++        }
++        else
++        {
++            // (a value that is not a table serves through its type's __index; none is an error)
++            next = luaT_gettmbyobj(L, tm, TM_INDEX);
++            if (ttisnil(next))
++                return LUA_PROFILE_METATABLE;
++        }
++        tm = next;
++    }
++    return LUA_PROFILE_METATABLE;
++}
++
++// How a set of `key` ends from a table's __newindex `tm` on, read as luaV_settable walks it: the tables consulted (`depth`) to
++// the one the key is assigned into, or a __newindex function
++static int setchain(lua_State* L, const TValue* tm, TString* key, int* depth)
++{
++    for (int d = 1; d <= kMaxChain; ++d)
++    {
++        *depth = d;
++        if (ttisfunction(tm))
++            return LUA_PROFILE_METAFUNCTION;
++        const TValue* next = NULL;
++        if (ttistable(tm))
++        {
++            LuaTable* h = hvalue(tm);
++            if (!ttisnil(luaH_getstr(h, key)) || (next = fasttm(L, h->metatable, TM_NEWINDEX)) == NULL)
++                return h->readonly ? LUA_PROFILE_READONLY : LUA_PROFILE_METATABLE;
++        }
++        else
++        {
++            next = luaT_gettmbyobj(L, tm, TM_NEWINDEX);
++            if (ttisnil(next))
++                return LUA_PROFILE_METATABLE;
++        }
++        tm = next;
++    }
++    return LUA_PROFILE_METATABLE;
++}
++
++static void pendinginsert(lua_ProfileState* s, lua_State* L, int function, int at, int op)
++{
++    s->pending = Pending();
++    s->pending.kind = PENDING_INSERT;
++    s->pending.L = L;
++    s->pending.ci = L->ci;
++    s->pending.before = s->rehashes;
++    s->pending.function = function;
++    s->pending.pc = at;
++    s->pending.op = op;
++}
++
++// a store of `kv` into the table `h` past its cached slot, as luaV_settable does it (SETTABLEKS's slow path, SETGLOBAL's)
++static void settable(lua_ProfileState* s, lua_State* L, LuaTable* h, const TValue* kv, ProfFunction& f, int function, int at, int op)
++{
++    TString* key = tsvalue(kv);
++    const TValue* oldval = luaH_getstr(h, key);
++    const TValue* tm = NULL;
++    if (!ttisnil(oldval) || (tm = fasttm(L, h->metatable, TM_NEWINDEX)) == NULL)
++    {
++        if (h->readonly)
++            return outcome(f, at, op, LUA_PROFILE_READONLY);
++        // (luaH_setslot reuses the key's node when the table has one)
++        if (oldval != luaO_nilobject)
++            return outcome(f, at, op, LUA_PROFILE_REPREDICTED);
++        return pendinginsert(s, L, function, at, op);
++    }
++    int depth = 0;
++    int what = setchain(L, tm, key, &depth);
++    outcome(f, at, op, what, depth);
++}
++
++// GETTABLEKS, SETTABLEKS and NAMECALL on the value at B with the constant key `kv`, read before the interpreter runs it
++static void tableop(lua_ProfileState* s, lua_State* L, const Instruction* pc, int op, const TValue* kv, ProfFunction& f, int function, int at)
++{
++    Instruction insn = *pc;
++    StkId rb = L->base + LUAU_INSN_B(insn);
++    TString* key = tsvalue(kv);
++    switch (op)
++    {
++    case LOP_GETTABLEKS:
++    {
++        if (!ttistable(rb))
++            return outcome(f, at, op, LUA_PROFILE_NOTTABLE, 0, nameid(s, typenameof(L, rb)));
++        LuaTable* h = hvalue(rb);
++        if (slothit(&h->node[LUAU_INSN_C(insn) & h->nodemask8], kv))
++            return outcome(f, at, op, LUA_PROFILE_HIT);
++        // (with no metatable the interpreter looks the key up itself, else luaV_gettable does: the same first lookup)
++        if (!ttisnil(luaH_getstr(h, key)))
++            return outcome(f, at, op, LUA_PROFILE_REPREDICTED);
++        if (!h->metatable)
++            return outcome(f, at, op, LUA_PROFILE_ABSENT);
++        int depth = 0;
++        bool found = false;
++        int what = getchain(L, h->metatable, key, &depth, &found);
++        return outcome(f, at, op, what, depth);
++    }
++    case LOP_SETTABLEKS:
++    {
++        if (!ttistable(rb))
++            return outcome(f, at, op, LUA_PROFILE_NOTTABLE, 0, nameid(s, typenameof(L, rb)));
++        LuaTable* h = hvalue(rb);
++        if (slothit(&h->node[LUAU_INSN_C(insn) & h->nodemask8], kv) && !h->readonly)
++            return outcome(f, at, op, LUA_PROFILE_HIT);
++        if (fastnotm(h->metatable, TM_NEWINDEX) && !h->readonly)
++        {
++            // (luaH_setstr: the key's node when the table has one, else a new key)
++            if (luaH_getstr(h, key) != luaO_nilobject)
++                return outcome(f, at, op, LUA_PROFILE_REPREDICTED);
++            return pendinginsert(s, L, function, at, op);
++        }
++        return settable(s, L, h, kv, f, function, at, op);
++    }
++    case LOP_NAMECALL:
++    {
++        if (ttistable(rb))
++        {
++            LuaTable* h = hvalue(rb);
++            LuaNode* n = &h->node[key->hash & (sizenode(h) - 1)];
++            if (slothit(n, kv))
++                return outcome(f, at, op, LUA_PROFILE_HIT);
++            bool chainless = gnext(n) == 0;
++            const TValue* mt = NULL;
++            if (chainless && (mt = fasttm(L, h->metatable, TM_INDEX)) && ttistable(mt) && slothit(&hvalue(mt)->node[LUAU_INSN_C(insn) & hvalue(mt)->nodemask8], kv))
++                return outcome(f, at, op, LUA_PROFILE_HIT);
++            if (!ttisnil(luaH_getstr(h, key)))
++                return outcome(f, at, op, LUA_PROFILE_REPREDICTED);
++            int depth = 0;
++            bool found = false;
++            int what = getchain(L, h->metatable, key, &depth, &found);
++            // (found in the first __index table: the slot is repatched, and the next call finds it there by the slot unless the
++            // object's own node for the key heads a chain)
++            if (what == LUA_PROFILE_METATABLE && found && depth == 1 && chainless)
++                return outcome(f, at, op, LUA_PROFILE_REPREDICTED);
++            return outcome(f, at, op, what, depth);
++        }
++        LuaTable* mt = ttisuserdata(rb) ? uvalue(rb)->metatable : L->global->mt[ttype(rb)];
++        const TString* type = typenameof(L, rb);
++        // (the C function the CALL reaches is listed under this method)
++        if (s->namecalls.size() >= 64)
++            s->namecalls.erase(s->namecalls.begin(), s->namecalls.begin() + 32);
++        s->namecalls.push_back(NameCall{L, L->ci, int(LUAU_INSN_A(insn)), methodnameof(s, type, key)});
++        if (fasttm(L, mt, TM_NAMECALL))
++            return outcome(f, at, op, LUA_PROFILE_NOTTABLE, 0, nameid(s, type));
++        const TValue* tmi = fasttm(L, mt, TM_INDEX);
++        if (tmi && ttistable(tmi))
++        {
++            LuaTable* h = hvalue(tmi);
++            if (slothit(&h->node[LUAU_INSN_C(insn) & h->nodemask8], kv))
++                return outcome(f, at, op, LUA_PROFILE_HIT);
++            if (!ttisnil(luaH_getstr(h, key)))
++                return outcome(f, at, op, LUA_PROFILE_REPREDICTED);
++            int depth = 0;
++            bool found = false;
++            int what = getchain(L, h->metatable, key, &depth, &found);
++            // (the __index table was consulted and lacks the method: a metatable walk that found nothing)
++            if (what == LUA_PROFILE_ABSENT)
++                return outcome(f, at, op, LUA_PROFILE_METATABLE, 1);
++            return outcome(f, at, op, what, depth + 1);
++        }
++        return outcome(f, at, op, LUA_PROFILE_NOTTABLE, 0, nameid(s, type));
++    }
++    }
++}
++
++// An instruction with an inline cache, read before the interpreter runs it
++static void cacheop(lua_ProfileState* s, lua_State* L, Closure* cl, const Instruction* pc, int op, ProfFunction& f, int function, int at, int node)
++{
++    Instruction insn = *pc;
++    TValue* k = cl->l.p->k;
++    // (the site, with the key it uses, made the first time it runs in this call-tree node and phase)
++    if (f.siteof.empty() || f.siteof[at] <= 0 || f.cachesites[f.siteof[at] - 1].phase != s->phase || f.cachesites[f.siteof[at] - 1].node != node)
++        cachesite(f, at, op, keyof(s, cl, pc, op), s->phase, node);
++    // (the table it reaches first: its first touch in the frame is told apart from what its outcome costs, luaP_coldtouch)
++    if (op == LOP_GETGLOBAL || op == LOP_SETGLOBAL || op == LOP_GETIMPORT)
++        s->owntable = cl->env;
++    else if (ttistable(L->base + LUAU_INSN_B(insn)))
++        s->owntable = hvalue(L->base + LUAU_INSN_B(insn));
++    switch (op)
++    {
++    case LOP_GETGLOBAL:
++    case LOP_SETGLOBAL:
++    {
++        LuaTable* h = cl->env;
++        const TValue* kv = &k[pc[1]];
++        TString* key = tsvalue(kv);
++        if (slothit(&h->node[LUAU_INSN_C(insn) & h->nodemask8], kv) && (op == LOP_GETGLOBAL || !h->readonly))
++            return outcome(f, at, op, LUA_PROFILE_HIT);
++        if (op == LOP_SETGLOBAL)
++            return settable(s, L, h, kv, f, function, at, op);
++        if (!ttisnil(luaH_getstr(h, key)))
++            return outcome(f, at, op, LUA_PROFILE_REPREDICTED);
++        int depth = 0;
++        bool found = false;
++        int what = getchain(L, h->metatable, key, &depth, &found);
++        return outcome(f, at, op, what, depth);
++    }
++    case LOP_GETIMPORT:
++    {
++        const TValue* kv = &k[LUAU_INSN_D(insn)];
++        if (!ttisnil(kv) && cl->env->safeenv)
++            return outcome(f, at, op, LUA_PROFILE_HIT);
++        // (looked up each time: an unsafe environment's, or one not resolved at load: a global set later, or missing then)
++        return outcome(f, at, op, cl->env->safeenv ? LUA_PROFILE_ABSENT : LUA_PROFILE_UNSAFEENV);
++    }
++    case LOP_GETUDATAKS:
++    case LOP_SETUDATAKS:
++    case LOP_NAMECALLUDATA:
++    {
++        StkId rb = L->base + LUAU_INSN_B(insn);
++        if (ttisuserdata(rb) && unsigned(uvalue(rb)->tag) < unsigned(UTAG_INTERNAL_LIMIT))
++        {
++            const lua_UdataDirectAccessData& direct = L->global->udatadirect[uvalue(rb)->tag];
++            bool served = op == LOP_GETUDATAKS   ? direct.index != NULL && !ttisnil(&direct.indextm)
++                          : op == LOP_SETUDATAKS ? direct.newindex != NULL && !ttisnil(&direct.newindextm)
++                                                 : direct.namecall != NULL && !ttisnil(&direct.namecalltm);
++            if (served)
++            {
++                // the userdata's direct access serves it with the slot its AUX holds: repredicted when the access patches it
++                s->pending = Pending();
++                s->pending.kind = PENDING_DIRECT;
++                s->pending.aux = pc + 1;
++                s->pending.before = LUAU_INSN_AUX_SLOT(pc[1]);
++                s->pending.function = function;
++                s->pending.pc = at;
++                s->pending.op = op;
++                return;
++            }
++        }
++        // the interpreter rewrites it to the table access and runs that (the loader made it for a member name's key; no direct
++        // access serves this value): it is that access, and the profile's copy of the code says so
++        int access = op == LOP_GETUDATAKS ? LOP_GETTABLEKS : op == LOP_SETUDATAKS ? LOP_SETTABLEKS : LOP_NAMECALL;
++        f.code[at] = (f.code[at] & ~0xffu) | uint32_t(access);
++        return tableop(s, L, pc, access, &k[LUAU_INSN_AUX_KV16(pc[1])], f, function, at);
++    }
++    default:
++        return tableop(s, L, pc, op, &k[pc[1]], f, function, at);
++    }
++}
++
++static bool argtype(const TValue* v, char type)
++{
++    switch (type)
++    {
++    case 'n':
++        return ttisnumber(v);
++    case 's':
++        return ttisstring(v);
++    case 't':
++        return ttistable(v);
++    case 'v':
++        return ttisvector(v);
++    case 'b':
++        return ttisbuffer(v);
++    }
++    return true;
++}
++
++// Why the builtin a FASTCALL names would decline this call (read before it runs, from its arguments as the builtin gets them):
++// the first condition of lbuiltins.cpp's that fails, VALUES when every listed one holds
++static int declinereason(lua_State* L, Closure* cl, const Instruction* pc, int op)
++{
++    Instruction insn = *pc;
++    int bfid = LUAU_INSN_A(insn);
++    if (bfid <= 0 || bfid >= kBuiltinCount || !kBuiltins[bfid].name)
++        return LUA_PROFILE_DECLINE_VALUES;
++    const BuiltinShape& shape = kBuiltins[bfid];
++    StkId base = L->base;
++    Instruction call = pc[1 + LUAU_INSN_C(insn)];
++    StkId ra = base + LUAU_INSN_A(call);
++    int nresults = LUAU_INSN_C(call) - 1;
++    int nparams = 0;
++    const TValue* fixed[3] = {NULL, NULL, NULL};
++    switch (op)
++    {
++    case LOP_FASTCALL:
++        nparams = LUAU_INSN_B(call) - 1;
++        if (nparams == LUA_MULTRET)
++            nparams = int(L->top - ra - 1);
++        break;
++    case LOP_FASTCALL1:
++        nparams = 1;
++        fixed[0] = base + LUAU_INSN_B(insn);
++        break;
++    case LOP_FASTCALL2:
++        nparams = 2;
++        fixed[0] = base + LUAU_INSN_B(insn);
++        fixed[1] = base + pc[1];
++        break;
++    case LOP_FASTCALL2K:
++        nparams = 2;
++        fixed[0] = base + LUAU_INSN_B(insn);
++        fixed[1] = &cl->l.p->k[pc[1]];
++        break;
++    case LOP_FASTCALL3:
++        nparams = 3;
++        fixed[0] = base + LUAU_INSN_B(insn);
++        fixed[1] = base + LUAU_INSN_AUX_A(pc[1]);
++        fixed[2] = base + LUAU_INSN_AUX_B(pc[1]);
++        break;
++    }
++    auto arg = [&](int i) -> const TValue* { return op == LOP_FASTCALL ? ra + 1 + i : fixed[i]; };
++
++    if (nparams < shape.minparams || (shape.maxparams >= 0 && nparams > shape.maxparams))
++        return LUA_PROFILE_DECLINE_ARGS;
++    bool results = true;
++    switch (shape.results)
++    {
++    case R_LE1:
++        results = nresults <= 1;
++        break;
++    case R_LE2:
++        results = nresults <= 2;
++        break;
++    case R_LE0:
++        results = nresults <= 0;
++        break;
++    case R_EQ0:
++        results = nresults == 0;
++        break;
++    case R_MULT:
++        results = nresults < 0;
++        break;
++    case R_EQ1:
++        results = nresults == 1;
++        break;
++    }
++    if (!results)
++        return LUA_PROFILE_DECLINE_RESULTS;
++    if ((shape.flags & B_GCFIRST) && luaC_needsGC(L))
++        return LUA_PROFILE_DECLINE_GCDEBT;
++    int listed = int(strlen(shape.types));
++    for (int i = 0; i < nparams && (i < listed || shape.rest); ++i)
++    {
++        const TValue* v = arg(i);
++        if (v && !argtype(v, i < listed ? shape.types[i] : shape.rest))
++            return LUA_PROFILE_DECLINE_TYPES;
++        // (the fixed forms carry at most three: a vararg call is the plain FASTCALL)
++        if (op != LOP_FASTCALL && i >= 2)
++            break;
++    }
++    if (shape.flags & B_TOSTRING)
++    {
++        const TValue* v = arg(0);
++        if (!(ttisnil(v) || ttisboolean(v) || ttisnumber(v) || ttisstring(v)))
++            return LUA_PROFILE_DECLINE_TYPES;
++        if (ttisnumber(v) && luaC_needsGC(L))
++            return LUA_PROFILE_DECLINE_GCDEBT;
++        return LUA_PROFILE_DECLINE_VALUES;
++    }
++    if ((shape.flags & B_RAWLEN) && !ttistable(arg(0)) && !ttisstring(arg(0)))
++        return LUA_PROFILE_DECLINE_TYPES;
++    if ((shape.flags & B_SELECT) && !ttisnumber(arg(0)) && !(ttisstring(arg(0)) && *svalue(arg(0)) == '#'))
++        return LUA_PROFILE_DECLINE_TYPES;
++    if (shape.results == R_BYTE)
++    {
++        // (the bytes the range holds: as many results as that, or one for a vararg call)
++        TString* ts = tsvalue(arg(0));
++        int i = int(nvalue(arg(1)));
++        int j = nparams >= 3 ? (ttisnumber(arg(2)) ? int(nvalue(arg(2))) : 0) : i;
++        if (i >= 1 && j >= i && j <= int(ts->len) && (j - i + 1) != (nresults < 0 ? 1 : nresults))
++            return LUA_PROFILE_DECLINE_RESULTS;
++        return LUA_PROFILE_DECLINE_VALUES;
++    }
++    if ((shape.flags & B_GC) && !(shape.flags & B_GCFIRST) && luaC_needsGC(L))
++        return LUA_PROFILE_DECLINE_GCDEBT;
++    return LUA_PROFILE_DECLINE_VALUES;
++}
++
++// the outcome the last step left for this one to tell
++static void resolve(lua_ProfileState* s, lua_State* L, const Instruction* pc)
++{
++    Pending pending = s->pending;
++    s->pending.kind = PENDING_NONE;
++    if (size_t(pending.function) >= s->functions.size())
++        return;
++    ProfFunction& f = s->functions[pending.function];
++    switch (pending.kind)
++    {
++    case PENDING_FAST:
++    {
++        bool fell = L == pending.L && L->ci == pending.ci && pc == pending.next;
++        if (f.siteof.empty() || f.siteof[pending.pc] >= 0)
++            return;
++        lua_ProfileBuiltinSite& site = f.builtinsites[-f.siteof[pending.pc] - 1];
++        if (fell)
++        {
++            // (a declined call's fast call is its charge, and the fast path's dispatch)
++            site.declines[pending.reason]++;
++            site.charged += pending.price;
++            site.fastequivalent += pending.price;
++        }
++        else
++        {
++            site.fast++;
++        }
++        return;
++    }
++    case PENDING_INSERT:
++        outcome(f, pending.pc, pending.op, s->rehashes != pending.before ? LUA_PROFILE_REHASHED : LUA_PROFILE_INSERTED);
++        return;
++    case PENDING_DIRECT:
++        outcome(f, pending.pc, pending.op, uint32_t(LUAU_INSN_AUX_SLOT(*pending.aux)) != pending.before ? LUA_PROFILE_REPREDICTED : LUA_PROFILE_HIT);
++        return;
++    }
++}
++
++// a CALL: a C function it reaches gets a node at this call site, and a frame (a Luau function it calls hangs under it; the
++// next step in this frame ends it), and what it does until the next step is its own
++static void callop(lua_ProfileState* s, lua_State* L, Closure* cl, const Instruction* pc, int at, int node, bool exempt)
++{
++    int reg = LUAU_INSN_A(*pc);
++    int method = -1;
++    for (size_t i = s->namecalls.size(); i-- > 0;)
++    {
++        const NameCall& n = s->namecalls[i];
++        if (n.L == L && n.ci == L->ci && n.reg >= reg)
++        {
++            if (n.reg == reg && method < 0)
++                method = n.name;
++            s->namecalls.erase(s->namecalls.begin() + i);
++        }
++    }
++    // (the engine's own Luau calls for its caller: its C calls are not listed apart)
++    StkId ra = L->base + reg;
++    if (exempt || !ttisfunction(ra) || !clvalue(ra)->isC)
++        return;
++    Closure* ccl = clvalue(ra);
++    int cnode = child(s, node, -2 - cfunctionid(s, ccl->c.f, cnameof(s, ccl, method, cl->env, cl->l.p, at)), at);
++    s->nodes[cnode].calls++;
++    if (s->lastframes)
++    {
++        s->lastframes->push_back(ProfFrame{int(L->ci - L->base_ci) + 1, ccl, cnode, false, -1});
++        s->cframe = true;
++    }
++    s->ctarget = cnode;
++}
++
++// a fresh call of the function at L->ci (C entered the interpreter for it): its frame, if the profile followed one there, is
++// another call's, so the next step counts a new one (a comparator table.sort calls again and again at the same depth)
++static void markfresh(lua_ProfileState* s, lua_State* L)
++{
++    CallInfo* ci = L->ci;
++    if (!isLua(ci) || ci->savedpc != ci_func(ci)->l.p->code)
++        return;
++    std::vector<ProfFrame>* frames = NULL;
++    if (L == s->lastL && s->lastframes)
++    {
++        frames = s->lastframes;
++    }
++    else
++    {
++        auto found = s->threads.find(L);
++        if (found == s->threads.end())
++            return;
++        frames = &found->second;
++    }
++    int depth = int(ci - L->base_ci);
++    if (!frames->empty() && frames->back().depth == depth)
++        frames->back().returning = true;
++}
++
++void luaP_step(lua_State* L, Closure* cl, const Instruction* pc)
++{
++    lua_ProfileState* s = luaP_state;
++    if (!s->stepping || s->g != L->global)
++        return;
++    Proto* p = cl->l.p;
++    int op = LUAU_INSN_OP(*pc);
++
++    if (s->pending.kind != PENDING_NONE)
++        resolve(s, L, pc);
++
++    book(s, L);
++    s->ctarget = -1;
++    s->owntable = NULL;
++
++    // (the C function the last CALL reached returned without stepping elsewhere, or it called Luau, whose frames reconcile undoes)
++    if (s->cframe)
++    {
++        s->cframe = false;
++        if (L == s->lastL && L->ci == s->lastci && s->lastframes && !s->lastframes->empty())
++        {
++            const ProfFrame& top = s->lastframes->back();
++            if (top.cl->isC && top.depth == int(L->ci - L->base_ci) + 1)
++                s->lastframes->pop_back();
++        }
++    }
++
++    int function = functionof(s, p);
++    if (L != s->lastL || L->ci != s->lastci || (s->lastframes && !s->lastframes->empty() && s->lastframes->back().returning))
++        reconcile(s, L);
++    ProfFunction& f = s->functions[function];
++    int node = s->lastnode;
++    bool exempt = (p->flags & LUAU_PROTO_WORK_EXEMPT) != 0;
++    int at = -1;
++
++    if (op == LOP_NATIVECALL)
++    {
++        // entering the function's native code, which no step sees: the work booked until the next step is its
++        f.nativeentries++;
++        f.flags |= LUA_PROFILE_NATIVE;
++        s->nativeseen = true;
++    }
++    else
++    {
++        at = int(pc - p->code);
++        if (unsigned(at) >= unsigned(f.counts.size()))
++            return;
++        f.counts[at]++;
++        s->nodes[node].insns++;
++        if (!f.inlinesfound)
++            findinlines(s, function);
++        if (!f.inlineof.empty())
++            enterinlines(s, f, at);
++
++        switch (op)
++        {
++        case LOP_GETGLOBAL:
++        case LOP_SETGLOBAL:
++        case LOP_GETIMPORT:
++        case LOP_GETTABLEKS:
++        case LOP_SETTABLEKS:
++        case LOP_NAMECALL:
++        case LOP_GETUDATAKS:
++        case LOP_SETUDATAKS:
++        case LOP_NAMECALLUDATA:
++            cacheop(s, L, cl, pc, op, f, function, at, node);
++            break;
++        case LOP_FASTCALL:
++        case LOP_FASTCALL1:
++        case LOP_FASTCALL2:
++        case LOP_FASTCALL2K:
++        case LOP_FASTCALL3:
++        {
++            lua_ProfileBuiltinSite& site = builtinsite(f, at, LUAU_INSN_A(*pc), s->phase, node);
++            // (its own dispatch, at the host's price: a declined call's charge, and the fast path's)
++            double price = s->pricing ? s->prices[(exempt ? kHostOpsSlot : (p->flags & LUAU_PROTO_WORK_NATIVE) ? kNativeOpsSlot : kOpsSlot) + op] : 0;
++            if (!cl->env->safeenv)
++            {
++                // (an unsafe environment never takes the fast path)
++                site.declines[LUA_PROFILE_DECLINE_UNSAFEENV]++;
++                site.charged += price;
++                site.fastequivalent += price;
++            }
++            else
++            {
++                s->pending = Pending();
++                s->pending.kind = PENDING_FAST;
++                s->pending.L = L;
++                s->pending.ci = L->ci;
++                s->pending.next = pc + ((op == LOP_FASTCALL || op == LOP_FASTCALL1) ? 1 : 2);
++                s->pending.function = function;
++                s->pending.pc = at;
++                s->pending.reason = declinereason(L, cl, pc, op);
++                s->pending.price = price;
++            }
++            break;
++        }
++        case LOP_CALL:
++        case LOP_CALLFB:
++            callop(s, L, cl, pc, at, node, exempt);
++            break;
++        case LOP_RETURN:
++            if (s->lastframes && !s->lastframes->empty())
++            {
++                s->lastframes->back().returning = true;
++                // (back into the C function that called it: what follows until the next step is that function's)
++                size_t n = s->lastframes->size();
++                if (!exempt && (L->ci->flags & LUA_CALLINFO_RETURN) && n >= 2)
++                {
++                    const ProfFrame& below = (*s->lastframes)[n - 2];
++                    if (below.cl->isC && below.depth == s->lastframes->back().depth - 1)
++                        s->ctarget = below.node;
++                }
++            }
++            break;
++        }
++    }
++
++    if (exempt)
++    {
++        s->target = s->hosttarget;
++        s->targetpc = s->hosttargetpc;
++        s->targetnode = s->hosttargetnode;
++    }
++    else
++    {
++        s->target = function;
++        s->targetpc = at;
++        s->targetnode = node;
++    }
++    s->lastop = op;
++    s->lastbase = exempt ? kHostOpsSlot : (p->flags & LUAU_PROTO_WORK_NATIVE) ? kNativeOpsSlot : kOpsSlot;
++}
++
++void luaP_nativeenter(lua_State* L, Closure* cl)
++{
++    lua_ProfileState* s = luaP_state;
++    if (!s || !s->stepping || s->g != L->global || cl->isC)
++        return;
++    book(s, L);
++    s->ctarget = -1;
++    s->owntable = NULL;
++    int function = functionof(s, cl->l.p);
++    if (L != s->lastL || L->ci != s->lastci)
++        reconcile(s, L);
++    ProfFunction& f = s->functions[function];
++    f.nativeentries++;
++    f.flags |= LUA_PROFILE_NATIVE;
++    s->nativeseen = true;
++    if (cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT)
++    {
++        s->target = s->hosttarget;
++        s->targetpc = s->hosttargetpc;
++        s->targetnode = s->hosttargetnode;
++    }
++    else
++    {
++        s->target = function;
++        s->targetpc = -1;
++        s->targetnode = s->lastnode;
++    }
++    // (native code dispatches no instruction: none is priced at the next booking)
++    s->lastop = -1;
++}
++
++// The C stack grows down on every target r-engine builds for: a frame called later sits at a lower address
++static bool deeper(uintptr_t sp, uintptr_t than)
++{
++    return sp < than;
++}
++
++// the entries from the innermost to (and with) the first one not deeper than `sp` are gone, `through` that one when set, else
++// stopping above it: the C function the outermost gone one came from is back in charge (it returned, an error unwound it, its
++// thread yielded), or the engine is when none is left
++static void left(lua_ProfileState* s, lua_State* L, uintptr_t sp, bool through)
++{
++    int from = -1;
++    bool any = false;
++    while (!s->entries.empty() && (deeper(s->entries.back().sp, sp) || (through && s->entries.back().sp == sp)))
++    {
++        from = s->entries.back().from;
++        s->entries.pop_back();
++        any = true;
++    }
++    if (!any)
++        return;
++    if (!s->entries.empty())
++    {
++        if (s->stepping)
++        {
++            // what was charged so far is the last instruction's and the C function it reached (an error's); what is charged until
++            // the next step is the C function's the entry came from
++            book(s, L);
++            s->ctarget = from;
++        }
++        return;
++    }
++    if (s->stepping)
++    {
++        // the last instruction's charges are its own (and a C function's it reached: one that yielded); what is charged until the
++        // next one runs is the engine's
++        book(s, L);
++        s->target = -1;
++        s->ctarget = -1;
++    }
++    if (s->vm)
++        s->vm(s->vmud, L, 0);
++}
++
++void luaP_enter(lua_State* L, const void* frame)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return;
++    uintptr_t sp = uintptr_t(frame);
++    // (entries an error unwound with no catch that told the profile: deeper than this one)
++    left(s, L, sp, false);
++    // (the C function this entry came from: the frame the CALL that reached it pushed, innermost in the frames stepped last)
++    int from = -1;
++    if (s->stepping && !s->entries.empty() && s->lastframes && !s->lastframes->empty() && s->lastframes->back().cl->isC)
++        from = s->lastframes->back().node;
++    s->entries.push_back(ProfEntry{sp, from});
++    if (s->entries.size() == 1 && s->vm)
++        s->vm(s->vmud, L, 1);
++    if (s->stepping)
++        markfresh(s, L);
++}
++
++void luaP_leave(lua_State* L, const void* frame)
++{
++    lua_ProfileState* s = stateof(L);
++    if (s)
++        left(s, L, uintptr_t(frame), true);
++}
++
++void luaP_unwound(lua_State* L, const void* frame)
++{
++    lua_ProfileState* s = stateof(L);
++    if (s)
++        left(s, L, uintptr_t(frame), false);
++}
++
++void luaP_loaded(lua_State* L, Proto* main)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s || !s->loadchunks)
++        return;
++    // every function of the chunk (the main function defines the rest), and the copies its compiler inlined, found now that
++    // the chunk's functions are all known: a function that only ever runs as copies is named, and a sample on its lines is its
++    int id = functionof(s, main);
++    std::vector<int> functions = s->chunks[s->functions[id].chunk].functions;
++    for (int function : functions)
++        if (!s->functions[function].inlinesfound)
++            findinlines(s, function);
++}
++
++void luaP_threadgone(lua_State* L, lua_State* L1)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return;
++    if (s->lastL == L1)
++    {
++        s->lastL = NULL;
++        s->lastci = NULL;
++        s->lastframes = NULL;
++        s->cframe = false;
++    }
++    if (s->pending.L == L1)
++        s->pending.kind = PENDING_NONE;
++    for (size_t i = s->namecalls.size(); i-- > 0;)
++        if (s->namecalls[i].L == L1)
++            s->namecalls.erase(s->namecalls.begin() + i);
++    s->threads.erase(L1);
++}
++
++void luaP_freed(lua_State* L, GCObject* o)
++{
++    lua_ProfileState* s = stateof(L);
++    if (s && s->freed)
++        s->freed(s->freedud, o);
++}
++
++int lua_profilestart(lua_State* L, int stepping, const double* prices, int nprices, const double* hostwork, const double* hostdrained)
++{
++    if (luaP_state)
++        return 0;
++    lua_ProfileState* s = new lua_ProfileState();
++    s->g = L->global;
++    s->stepping = stepping != 0;
++    if (s->stepping && prices && nprices == kWorkSlots)
++    {
++        s->pricing = true;
++        s->prices.assign(prices, prices + nprices);
++        for (int slot = 0; slot < kWorkSlots; ++slot)
++        {
++            // (an opcode range's slots past the last opcode are counters of their own: hostops' cold C functions, cold host
++            // functions and rare functions, LUA_WORK_COLDCFUNCS and the rest; booked when they move, as the counters past the ranges)
++            bool ops = (slot >= kOpsSlot && slot < kOpsSlot + LOP__COUNT) || (slot >= kHostOpsSlot && slot < kHostOpsSlot + LOP__COUNT) ||
++                       (slot >= kNativeOpsSlot && slot < kNativeOpsSlot + LOP__COUNT);
++            bool unused = (slot >= kOpsSlot + LOP__COUNT && slot < kOpsSlot + 256) || (slot >= kNativeOpsSlot + LOP__COUNT && slot < kNativeOpsSlot + 256) ||
++                          (slot >= kHostOpsSlot + LOP__COUNT && slot < kHostOpsSlot + 256 && prices[slot] == 0);
++            if (!ops && !unused)
++                s->scalars.push_back(slot);
++        }
++        s->hostwork = hostwork;
++        s->hostdrained = hostdrained;
++        s->lasthost = hostwork && hostdrained ? *hostwork + *hostdrained : 0;
++    }
++    s->last = L->global->work;
++    ProfNode root = {-1, -1, -1, 0, 0, 0.0};
++    s->nodes.push_back(root);
++    luaP_allockind = 0;
++    luaP_allocblock = NULL;
++    luaP_state = s;
++    return 1;
++}
++
++void lua_profilestop(lua_State* L)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s || !s->stepping)
++        return;
++    // (an outcome the next step would have told is not known)
++    s->pending.kind = PENDING_NONE;
++    book(s, L);
++    s->stepping = false;
++}
++
++int lua_profilefunctions(lua_State* L, void (*each)(void* ud, int id, const lua_ProfileFunction* f), void* ud)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return 0;
++    for (size_t i = 0; i < s->functions.size(); ++i)
++    {
++        const ProfFunction& f = s->functions[i];
++        lua_ProfileFunction out;
++        out.source = f.source.c_str();
++        out.name = f.name.c_str();
++        out.linedefined = f.linedefined;
++        out.flags = f.flags;
++        out.sizecode = int(f.code.size());
++        out.code = f.code.data();
++        out.lines = f.lines.data();
++        out.counts = f.counts.empty() ? NULL : f.counts.data();
++        out.work = f.work.empty() ? NULL : f.work.data();
++        out.ncaches = int(f.cachesites.size());
++        out.caches = f.cachesites.empty() ? NULL : f.cachesites.data();
++        out.nbuiltins = int(f.builtinsites.size());
++        out.builtins = f.builtinsites.empty() ? NULL : f.builtinsites.data();
++        out.nativeentries = f.nativeentries;
++        out.nativework = f.nativework;
++        out.ninlines = int(f.inlines.size());
++        out.inlines = f.inlines.empty() ? NULL : f.inlines.data();
++        each(ud, int(i), &out);
++    }
++    return int(s->functions.size());
++}
++
++int lua_profilenodes(lua_State* L, void (*each)(void* ud, int id, const lua_ProfileNode* n), void* ud)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return 0;
++    for (size_t i = 0; i < s->nodes.size(); ++i)
++    {
++        const ProfNode& n = s->nodes[i];
++        lua_ProfileNode out = {n.parent, n.function, n.callpc, n.calls, n.insns, n.work};
++        each(ud, int(i), &out);
++    }
++    return int(s->nodes.size());
++}
++
++const char* lua_profilecfunction(lua_State* L, int index)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s || index < 0 || size_t(index) >= s->cfunctions.size())
++        return NULL;
++    return s->names[s->cfunctions[index].name].c_str();
++}
++
++const char* lua_profilename(lua_State* L, int id)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s || id < 0 || size_t(id) >= s->names.size())
++        return NULL;
++    return s->names[id].c_str();
++}
++
++const char* lua_profilebuiltinname(int id)
++{
++    return id > 0 && id < kBuiltinCount ? kBuiltins[id].name : NULL;
++}
++
++void lua_profilephase(lua_State* L, int phase)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s || !s->stepping)
++        return;
++    // (what was charged so far is the instruction's that made it; the frames are followed again under the new phase)
++    book(s, L);
++    s->phaseroot = phase <= 0 ? 0 : child(s, 0, -1, phase);
++    s->phase = phase < 0 ? 0 : phase;
++    s->threads.clear();
++    s->lastL = NULL;
++    s->lastci = NULL;
++    s->lastframes = NULL;
++    s->cframe = false;
++}
++
++double lua_profileengine(lua_State* L)
++{
++    lua_ProfileState* s = stateof(L);
++    return s ? s->enginework : 0;
++}
++
++void lua_profilefree(lua_State* L)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return;
++    luaP_state = NULL;
++    delete s;
++}
++
++int lua_profilestack(lua_State* L, int* functions, int* lines, int max)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return 0;
++    int n = 0;
++    for (CallInfo* ci = L->ci; ci > L->base_ci && n < max; --ci)
++    {
++        if (!ttisfunction(ci->func))
++            continue;
++        Closure* cl = clvalue(ci->func);
++        if (cl->isC)
++        {
++            int function = cfunctionof(s, cl, ci, L->base_ci);
++            // (one nothing names that the host itself called, nothing below it, as mlua runs the host's own Rust: the engine's,
++            // where the stack ends)
++            if (ci - 1 == L->base_ci && s->names[s->cfunctions[function].name] == "?")
++                continue;
++            functions[n] = -2 - function;
++            lines[n] = -1;
++        }
++        else
++        {
++            Proto* p = cl->l.p;
++            functions[n] = functionof(s, p);
++            lines[n] = (ci->flags & LUA_CALLINFO_NATIVE) ? -1 : luaG_getline(p, pcRel(ci->savedpc, p));
++        }
++        n++;
++    }
++    return n;
++}
++
++int lua_profilepc(lua_State* L, int* function)
++{
++    *function = -1;
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return -1;
++    for (CallInfo* ci = L->ci; ci > L->base_ci; --ci)
++    {
++        if (!ttisfunction(ci->func) || clvalue(ci->func)->isC)
++            continue;
++        if (ci->flags & LUA_CALLINFO_NATIVE)
++            return -1;
++        Proto* p = clvalue(ci->func)->l.p;
++        *function = functionof(s, p);
++        return pcRel(ci->savedpc, p);
++    }
++    return -1;
++}
++
++int lua_profileentries(lua_State* L, int* incfunction)
++{
++    *incfunction = L->ci > L->base_ci && !isLua(L->ci);
++    lua_ProfileState* s = stateof(L);
++    return s ? int(s->entries.size()) : 0;
++}
++
++void lua_profiletoolchunks(lua_State* L, const char* const* prefixes, int n)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return;
++    s->toolprefixes.clear();
++    for (int i = 0; i < n; ++i)
++        s->toolprefixes.push_back(prefixes[i]);
++    for (ProfFunction& f : s->functions)
++        f.tool = -1;
++}
++
++void lua_profilechunks(lua_State* L, int on)
++{
++    if (lua_ProfileState* s = stateof(L))
++    {
++        s->loadchunks = on != 0;
++    }
++}
++
++
++int lua_profileop(lua_State* L)
++{
++    CallInfo* ci = L->ci;
++    if (!isLua(ci) || (ci->flags & LUA_CALLINFO_NATIVE) || !ci->savedpc)
++        return -1;
++    Proto* p = ci_func(ci)->l.p;
++    if (ci->savedpc <= p->code || ci->savedpc > p->code + p->sizecode)
++        return -1;
++    return LUAU_INSN_OP(ci->savedpc[-1]);
++}
++
++void lua_setprofilevm(lua_State* L, void (*vm)(void* ud, lua_State* L, int entered), void* ud)
++{
++    if (lua_ProfileState* s = stateof(L))
++    {
++        s->vm = vm;
++        s->vmud = ud;
++    }
++}
++
++void* lua_allocblock(lua_State* L, int* kind)
++{
++    (void)L;
++    if (kind)
++        *kind = luaP_allocblock ? LUA_ALLOC_OBJECT : luaP_allockind;
++    return luaP_allocblock;
++}
++
++int lua_profileobject(void* block, int* tag, void** data, const char** type)
++{
++    GCObject* o = (GCObject*)block;
++    if (tag)
++        *tag = -1;
++    if (data)
++        *data = NULL;
++    if (type)
++        *type = NULL;
++    if (o->gch.tt != LUA_TUSERDATA)
++        return o->gch.tt;
++    Udata* u = gco2u(o);
++    if (tag)
++        *tag = u->tag;
++    if (data)
++        *data = u->data;
++    if (type && u->metatable && u->metatable->node != &luaH_dummynode)
++    {
++        LuaTable* h = u->metatable;
++        for (int i = 0; i < sizenode(h); ++i)
++        {
++            const LuaNode& n = h->node[i];
++            if (ttisstring(&n.key) && ttisstring(&n.val) && strcmp(svalue(&n.key), "__type") == 0)
++            {
++                *type = svalue(&n.val);
++                break;
++            }
++        }
++    }
++    return LUA_TUSERDATA;
++}
++
++size_t lua_profileudataoffset(void)
++{
++    return offsetof(Udata, data);
++}
++
++void lua_profilemark(void* block)
++{
++    GCObject* o = (GCObject*)block;
++    o->gch.marked |= bitmask(PROFBIT);
++}
++
++void lua_setprofilefreed(lua_State* L, void (*freed)(void* ud, void* block), void* ud)
++{
++    if (lua_ProfileState* s = stateof(L))
++    {
++        s->freed = freed;
++        s->freedud = ud;
++    }
++}
++
++void lua_setprofilerehash(
++    lua_State* L,
++    void (*rehash)(void* ud, lua_State* L, void* table, int oldarray, int oldnodes, int newarray, int newnodes, int keys, int script),
++    void* ud
++)
++{
++    if (lua_ProfileState* s = stateof(L))
++    {
++        s->rehash = rehash;
++        s->rehashud = ud;
++    }
++}
++
++void luaP_rehash(lua_State* L, LuaTable* t, int oldarray, int oldnodes, int keys)
++{
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return;
++    s->rehashes++;
++    // (an insert at a cache site that rehashed, as the host charges it (a script's own instruction): allocating the table's storage at
++    // this size up front would have charged the bytes it adds over the storage the table had, at the host's price for storage)
++    if (s->pricing && s->pending.kind == PENDING_INSERT && s->pending.L == L && s->pending.ci == L->ci && luaE_scriptinsn(L))
++    {
++        ProfFunction& f = s->functions[s->pending.function];
++        int slot = size_t(s->pending.pc) < f.siteof.size() ? f.siteof[s->pending.pc] : 0;
++        if (slot > 0)
++        {
++            int nodes = t->node == &luaH_dummynode ? 0 : sizenode(t);
++            double bytes = double(std::max(0, t->sizearray - oldarray)) * sizeof(TValue) + double(std::max(0, nodes - oldnodes)) * sizeof(LuaNode);
++            f.cachesites[slot - 1].presized += bytes * s->prices[kStoredSlot];
++        }
++    }
++    if (!s->rehash)
++        return;
++    int nodes = t->node == &luaH_dummynode ? 0 : sizenode(t);
++    s->rehash(s->rehashud, L, t, oldarray, oldnodes, t->sizearray, nodes, keys, luaE_scriptinsn(L) ? 1 : 0);
++}
++
++void luaP_uncounted(lua_State* L, int objects, size_t bytes, int keys)
++{
++    lua_ProfileState* s = luaP_state;
++    if (!s || !s->stepping || !s->pricing || s->g != L->global || !luaE_scriptwork(L))
++        return;
++    s->callobjects += uint64_t(objects);
++    s->callstored += uint64_t(bytes);
++    s->callrehashed += uint64_t(keys);
++}
++
++void luaP_coldtouch(lua_State* L, GCObject* o)
++{
++    lua_ProfileState* s = luaP_state;
++    if (!s || !s->stepping || !s->pricing || s->g != L->global || !s->owntable || obj2gco(s->owntable) != o)
++        return;
++    s->owntouch += s->prices[kColdTablesSlot];
++}
++
++int lua_profiletable(void* ptr, int* arrayslots, int* arrayused, int* nodes, int* nodesused)
++{
++    GCObject* o = (GCObject*)ptr;
++    if (o->gch.tt != LUA_TTABLE)
++        return 0;
++    LuaTable* h = gco2h(o);
++    // (the used counts walk every slot: only when asked for, so the sizes alone take no time whatever the table's size)
++    int used = 0;
++    if (arrayused)
++        for (int i = 0; i < h->sizearray; ++i)
++            if (!ttisnil(&h->array[i]))
++                used++;
++    int size = h->node == &luaH_dummynode ? 0 : sizenode(h);
++    int nodeused = 0;
++    if (nodesused)
++        for (int i = 0; i < size; ++i)
++            if (!ttisnil(gval(&h->node[i])))
++                nodeused++;
++    if (arrayslots)
++        *arrayslots = h->sizearray;
++    if (arrayused)
++        *arrayused = used;
++    if (nodes)
++        *nodes = size;
++    if (nodesused)
++        *nodesused = nodeused;
++    return 1;
++}
++
++void lua_profiletablebytes(size_t* header, size_t* slot, size_t* node)
++{
++    if (header)
++        *header = sizeof(LuaTable);
++    if (slot)
++        *slot = sizeof(TValue);
++    if (node)
++        *node = sizeof(LuaNode);
++}
++
++// the cache kind of an instruction with an inline cache (lua_profilecachetotals' order), -1 for the others
++static int cachekind(int op)
++{
++    switch (op)
++    {
++    case LOP_GETGLOBAL:
++    case LOP_SETGLOBAL:
++        return 0;
++    case LOP_GETIMPORT:
++        return 1;
++    case LOP_NAMECALL:
++    case LOP_NAMECALLUDATA:
++        return 2;
++    case LOP_GETTABLEKS:
++    case LOP_SETTABLEKS:
++    case LOP_GETUDATAKS:
++    case LOP_SETUDATAKS:
++        return 3;
++    }
++    return -1;
++}
++
++int lua_profilecachetotals(lua_State* L, uint64_t* out)
++{
++    const int depths = 4 * LUA_PROFILE_CACHES + 1 + LUA_PROFILE_DECLINES;
++    const int total = depths + 4 * LUA_PROFILE_DEPTHS;
++    for (int i = 0; i < total; ++i)
++        out[i] = 0;
++    lua_ProfileState* s = stateof(L);
++    if (!s)
++        return 0;
++    for (ProfFunction& f : s->functions)
++    {
++        if (f.flags & LUA_PROFILE_EXEMPT)
++            continue;
++        if (f.tool < 0)
++        {
++            f.tool = 0;
++            for (const std::string& prefix : s->toolprefixes)
++                if (f.source.compare(0, prefix.size(), prefix) == 0)
++                    f.tool = 1;
++        }
++        if (f.tool)
++            continue;
++        for (const lua_ProfileCacheSite& site : f.cachesites)
++        {
++            int kind = cachekind(site.op);
++            if (kind < 0)
++                continue;
++            for (int outcome = 0; outcome < LUA_PROFILE_CACHES; ++outcome)
++                out[kind * LUA_PROFILE_CACHES + outcome] += site.outcomes[outcome];
++            for (int depth = 0; depth < LUA_PROFILE_DEPTHS; ++depth)
++                out[depths + kind * LUA_PROFILE_DEPTHS + depth] += site.depths[depth];
++        }
++        for (const lua_ProfileBuiltinSite& site : f.builtinsites)
++        {
++            out[4 * LUA_PROFILE_CACHES] += site.fast;
++            for (int reason = 0; reason < LUA_PROFILE_DECLINES; ++reason)
++                out[4 * LUA_PROFILE_CACHES + 1 + reason] += site.declines[reason];
++        }
++    }
++    return 1;
++}
++
++// The heap as the collector sees it: luaC_enumheap's nodes (lgcdebug.cpp: the same sizes and names) and every reference
++// the collector follows (lgc.cpp's traverse functions and cleartable), which differs from luaC_enumheap's edges in a
++// prototype's source, debug name, upvalue and local names, a thread's namecall and open upvalues, the strings of a weak
++// table (never cleared) and a weak-valued array part (not followed); and its roots (markroot, atomic) as edges from NULL:
++// the main thread, the registry, the basic types' metatables and the fixed objects. So an object no edge reaches is one
++// the next collection frees. Objects the collector found dead and has not swept yet go to `dead`, by type and size only:
++// during a sweep a dead closure can hold a prototype already freed (luaC_enumheap asserts on it).
++namespace
++{
++struct HeapWalk
++{
++    lua_State* L;
++    void* context;
++    void (*node)(void* context, void* ptr, uint8_t tt, uint8_t memcat, size_t size, const char* name);
++    void (*edge)(void* context, void* from, void* to, const char* name);
++    void (*dead)(void* context, uint8_t tt, size_t size);
++};
++
++void* walkpointer(GCObject* gco)
++{
++    return gco->gch.tt == LUA_TUSERDATA ? (void*)gco2u(gco)->data : (void*)gco;
++}
++
++// An object's size, read from its own fields only (a dead object's references may be freed already)
++size_t walksize(GCObject* o)
++{
++    switch (o->gch.tt)
++    {
++    case LUA_TSTRING:
++        return sizestring(gco2ts(o)->len);
++    case LUA_TTABLE:
++    {
++        LuaTable* h = gco2h(o);
++        return sizeof(LuaTable) + (h->node == &luaH_dummynode ? 0 : sizenode(h) * sizeof(LuaNode)) + h->sizearray * sizeof(TValue);
++    }
++    case LUA_TFUNCTION:
++    {
++        Closure* cl = gco2cl(o);
++        return cl->isC ? sizeCclosure(cl->nupvalues) : sizeLclosure(cl->nupvalues);
++    }
++    case LUA_TUSERDATA:
++        return sizeudata(gco2u(o)->len);
++    case LUA_TTHREAD:
++    {
++        lua_State* th = gco2th(o);
++        return sizeof(lua_State) + sizeof(TValue) * th->stacksize + sizeof(CallInfo) * th->size_ci;
++    }
++    case LUA_TBUFFER:
++        return sizebuffer(gco2buf(o)->len);
++    case LUA_TPROTO:
++    {
++        Proto* p = gco2p(o);
++        return sizeof(Proto) + sizeof(Instruction) * p->sizecode + sizeof(Proto*) * p->sizep + sizeof(TValue) * p->sizek + p->sizelineinfo +
++               sizeof(LocVar) * p->sizelocvars + sizeof(TString*) * p->sizeupvalues;
++    }
++    case LUA_TUPVAL:
++        return sizeof(UpVal);
++    }
++    return 0;
++}
++
++void walknode(HeapWalk* w, GCObject* gco, size_t size, const char* name)
++{
++    w->node(w->context, walkpointer(gco), gco->gch.tt, gco->gch.memcat, size, name);
++}
++
++void walkedge(HeapWalk* w, GCObject* from, GCObject* to, const char* name)
++{
++    w->edge(w->context, walkpointer(from), walkpointer(to), name);
++}
++
++void walkedges(HeapWalk* w, GCObject* from, TValue* data, size_t size, const char* name)
++{
++    for (size_t i = 0; i < size; ++i)
++        if (iscollectable(&data[i]))
++            walkedge(w, from, gcvalue(&data[i]), name);
++}
++
++void walktable(HeapWalk* w, LuaTable* h)
++{
++    walknode(w, obj2gco(h), walksize(obj2gco(h)), h == hvalue(registry(w->L)) ? "registry" : NULL);
++    bool weakkey = false;
++    bool weakvalue = false;
++    if (const TValue* mode = gfasttm(w->L->global, h->metatable, TM_MODE))
++    {
++        if (ttisstring(mode))
++        {
++            weakkey = strchr(svalue(mode), 'k') != NULL;
++            weakvalue = strchr(svalue(mode), 'v') != NULL;
++        }
++    }
++    // (a weak reference is no edge, but a weak table keeps its strings: cleartable never clears a string)
++    if (h->node != &luaH_dummynode)
++    {
++        for (int i = 0; i < sizenode(h); ++i)
++        {
++            const LuaNode& n = h->node[i];
++            if (!ttisnil(&n.val) && (iscollectable(&n.key) || iscollectable(&n.val)))
++            {
++                if (iscollectable(&n.key) && (!weakkey || ttisstring(&n.key)))
++                    walkedge(w, obj2gco(h), gcvalue(&n.key), "[key]");
++                if (iscollectable(&n.val) && (!weakvalue || ttisstring(&n.val)))
++                {
++                    char buf[32];
++                    const char* name = buf;
++                    if (ttisstring(&n.key))
++                        name = svalue(&n.key);
++                    else if (ttisnumber(&n.key))
++                        snprintf(buf, sizeof(buf), "%.14g", nvalue(&n.key));
++                    else
++                        snprintf(buf, sizeof(buf), "[%s]", getstr(w->L->global->ttname[n.key.tt]));
++                    // (in a table weak in both, a string value stays while its key does: cleartable clears the entry of
++                    // a freed key without marking the value)
++                    if (weakkey && weakvalue && iscollectable(&n.key) && !ttisstring(&n.key))
++                        walkedge(w, gcvalue(&n.key), gcvalue(&n.val), name);
++                    else
++                        walkedge(w, obj2gco(h), gcvalue(&n.val), name);
++                }
++            }
++        }
++    }
++    for (int i = 0; i < h->sizearray; ++i)
++        if (iscollectable(&h->array[i]) && (!weakvalue || ttisstring(&h->array[i])))
++            walkedge(w, obj2gco(h), gcvalue(&h->array[i]), "array");
++    if (h->metatable)
++        walkedge(w, obj2gco(h), obj2gco(h->metatable), "metatable");
++}
++
++void walkclosure(HeapWalk* w, Closure* cl)
++{
++    if (cl->isC)
++    {
++        walknode(w, obj2gco(cl), walksize(obj2gco(cl)), cl->c.debugname ? getstr(cl->c.debugname) : NULL);
++        // (traverseclosure marks a C function's name)
++        if (cl->c.debugname)
++            walkedge(w, obj2gco(cl), obj2gco(cl->c.debugname), "name");
++    }
++    else
++    {
++        Proto* p = cl->l.p;
++        char buf[LUA_IDSIZE];
++        if (p->source)
++            snprintf(buf, sizeof(buf), "%s:%d %s", p->debugname ? getstr(p->debugname) : "unnamed", p->linedefined, getstr(p->source));
++        else
++            snprintf(buf, sizeof(buf), "%s:%d", p->debugname ? getstr(p->debugname) : "unnamed", p->linedefined);
++        walknode(w, obj2gco(cl), walksize(obj2gco(cl)), buf);
++    }
++    walkedge(w, obj2gco(cl), obj2gco(cl->env), "env");
++    if (cl->isC)
++    {
++        if (cl->nupvalues)
++            walkedges(w, obj2gco(cl), cl->c.upvals, cl->nupvalues, "upvalue");
++    }
++    else
++    {
++        walkedge(w, obj2gco(cl), obj2gco(cl->l.p), "proto");
++        if (cl->nupvalues)
++            walkedges(w, obj2gco(cl), cl->l.uprefs, cl->nupvalues, "upvalue");
++    }
++}
++
++void walkudata(HeapWalk* w, Udata* u)
++{
++    const char* name = NULL;
++    if (LuaTable* h = u->metatable)
++    {
++        if (h->node != &luaH_dummynode)
++        {
++            for (int i = 0; i < sizenode(h); ++i)
++            {
++                const LuaNode& n = h->node[i];
++                if (ttisstring(&n.key) && ttisstring(&n.val) && strcmp(svalue(&n.key), "__type") == 0)
++                {
++                    name = svalue(&n.val);
++                    break;
++                }
++            }
++        }
++    }
++    walknode(w, obj2gco(u), walksize(obj2gco(u)), name);
++    if (u->metatable)
++        walkedge(w, obj2gco(u), obj2gco(u->metatable), "metatable");
++}
++
++void walkthread(HeapWalk* w, lua_State* th)
++{
++    size_t size = walksize(obj2gco(th));
++    Closure* tcl = NULL;
++    for (CallInfo* ci = th->base_ci; ci <= th->ci; ++ci)
++    {
++        if (ttisfunction(ci->func))
++        {
++            tcl = clvalue(ci->func);
++            break;
++        }
++    }
++    if (tcl && !tcl->isC && tcl->l.p->source)
++    {
++        Proto* p = tcl->l.p;
++        char buf[LUA_IDSIZE];
++        snprintf(buf, sizeof(buf), "thread at %s:%d %s", p->debugname ? getstr(p->debugname) : "unnamed", p->linedefined, getstr(p->source));
++        walknode(w, obj2gco(th), size, buf);
++    }
++    else
++    {
++        walknode(w, obj2gco(th), size, NULL);
++    }
++    walkedge(w, obj2gco(th), obj2gco(th->gt), "globals");
++    if (th->top > th->stack)
++        walkedges(w, obj2gco(th), th->stack, th->top - th->stack, "stack");
++    // (traversestack marks these too)
++    if (th->namecall)
++        walkedge(w, obj2gco(th), obj2gco(th->namecall), "namecall");
++    if (th->finalizers)
++        walkedge(w, obj2gco(th), obj2gco(th->finalizers), "finalizers");
++    for (UpVal* uv = th->openupval; uv; uv = uv->u.open.threadnext)
++        walkedge(w, obj2gco(th), obj2gco(uv), "open upvalue");
++}
++
++void walkproto(HeapWalk* w, Proto* p)
++{
++    size_t size = walksize(obj2gco(p));
++    char buf[LUA_IDSIZE];
++    if (p->source)
++        snprintf(buf, sizeof(buf), "proto %s:%d %s", p->debugname ? getstr(p->debugname) : "unnamed", p->linedefined, getstr(p->source));
++    else
++        snprintf(buf, sizeof(buf), "proto %s:%d", p->debugname ? getstr(p->debugname) : "unnamed", p->linedefined);
++    walknode(w, obj2gco(p), size, buf);
++    if (p->sizek)
++        walkedges(w, obj2gco(p), p->k, p->sizek, "constants");
++    for (int i = 0; i < p->sizep; ++i)
++        walkedge(w, obj2gco(p), obj2gco(p->p[i]), "protos");
++    // (traverseproto marks the names too)
++    if (p->source)
++        walkedge(w, obj2gco(p), obj2gco(p->source), "source");
++    if (p->debugname)
++        walkedge(w, obj2gco(p), obj2gco(p->debugname), "debugname");
++    for (int i = 0; i < p->sizeupvalues; ++i)
++        if (p->upvalues[i])
++            walkedge(w, obj2gco(p), obj2gco(p->upvalues[i]), "upvalue name");
++    for (int i = 0; i < p->sizelocvars; ++i)
++        if (p->locvars[i].varname)
++            walkedge(w, obj2gco(p), obj2gco(p->locvars[i].varname), "local name");
++    if (p->optimized)
++        walkedge(w, obj2gco(p), obj2gco(p->optimized), "optimized");
++    if (p->deoptimized)
++        walkedge(w, obj2gco(p), obj2gco(p->deoptimized), "deoptimized");
++    // (a lazy-load stub holds its chunk's environments: luau_loadlazy)
++    if (p->lazychunk)
++    {
++        walkedge(w, obj2gco(p), obj2gco(p->lazychunk->envt), "environment");
++        walkedge(w, obj2gco(p), obj2gco(p->lazychunk->importenv), "import environment");
++    }
++}
++
++void walkobject(HeapWalk* w, GCObject* o)
++{
++    switch (o->gch.tt)
++    {
++    case LUA_TSTRING:
++        return walknode(w, o, walksize(o), NULL);
++    case LUA_TTABLE:
++        return walktable(w, gco2h(o));
++    case LUA_TFUNCTION:
++        return walkclosure(w, gco2cl(o));
++    case LUA_TUSERDATA:
++        return walkudata(w, gco2u(o));
++    case LUA_TTHREAD:
++        return walkthread(w, gco2th(o));
++    case LUA_TBUFFER:
++        return walknode(w, o, walksize(o), NULL);
++    case LUA_TPROTO:
++        return walkproto(w, gco2p(o));
++    case LUA_TUPVAL:
++    {
++        UpVal* uv = gco2uv(o);
++        walknode(w, o, walksize(o), NULL);
++        if (iscollectable(uv->v))
++            walkedge(w, o, gcvalue(uv->v), "value");
++        return;
++    }
++    default:
++        // (a type the walk does not open: user-defined classes and objects)
++        return walknode(w, o, walksize(o), NULL);
++    }
++}
++
++bool walkvisit(void* context, lua_Page* page, GCObject* gco)
++{
++    HeapWalk* w = (HeapWalk*)context;
++    // (dead, not swept yet: garbage whose references may already be freed)
++    if (isdead(w->L->global, gco))
++    {
++        if (w->dead)
++            w->dead(w->context, gco->gch.tt, walksize(gco));
++        return false;
++    }
++    walkobject(w, gco);
++    // (the collector never frees a fixed object: the type and metamethod names, the memory error messages)
++    if (isfixed(gco))
++        w->edge(w->context, NULL, walkpointer(gco), "fixed");
++    return false;
++}
++} // namespace
++
++void lua_enumheap(
++    lua_State* L,
++    void* context,
++    void (*node)(void* context, void* ptr, uint8_t tt, uint8_t memcat, size_t size, const char* name),
++    void (*edge)(void* context, void* from, void* to, const char* name),
++    void (*dead)(void* context, uint8_t tt, size_t size)
++)
++{
++    HeapWalk w = {L, context, node, edge, dead};
++    global_State* g = L->global;
++    walkobject(&w, obj2gco(g->mainthread));
++    // the roots markroot and atomic mark
++    edge(context, NULL, walkpointer(obj2gco(g->mainthread)), "main thread");
++    if (iscollectable(registry(L)))
++        edge(context, NULL, walkpointer(gcvalue(registry(L))), "registry");
++    for (int i = 0; i < LUA_T_COUNT; ++i)
++    {
++        if (g->mt[i])
++        {
++            char buf[64];
++            snprintf(buf, sizeof(buf), "metatable of %s", getstr(g->ttname[i]));
++            edge(context, NULL, walkpointer(obj2gco(g->mt[i])), buf);
++        }
++    }
++    // (the rest of markroot's and atomic's roots, under the flags that mark them)
++    if (FFlag::LuauGcTraceUdata && iscollectable(&g->weakregistry))
++        edge(context, NULL, walkpointer(gcvalue(&g->weakregistry)), "weak registry");
++    for (int i = 0; i < LUA_UTAG_LIMIT; ++i)
++        if (g->udatamt[i])
++            edge(context, NULL, walkpointer(obj2gco(g->udatamt[i])), "userdata metatable");
++    for (int i = 0; i < UTAG_INTERNAL_LIMIT; ++i)
++    {
++        const lua_UdataDirectAccessData& direct = g->udatadirect[i];
++        for (const TValue* tm : {&direct.indextm, &direct.newindextm, &direct.namecalltm})
++            if (iscollectable(tm))
++                edge(context, NULL, walkpointer(gcvalue(tm)), "userdata direct access");
++        if (g->udatadirectfields[i])
++            edge(context, NULL, walkpointer(obj2gco(g->udatadirectfields[i])), "userdata direct fields");
++    }
++    if (g->builtinPcall)
++        edge(context, NULL, walkpointer(obj2gco(g->builtinPcall)), "pcall");
++    if (g->builtinXpcall)
++        edge(context, NULL, walkpointer(obj2gco(g->builtinXpcall)), "xpcall");
++    if (g->typeofnames)
++        edge(context, NULL, walkpointer(obj2gco(g->typeofnames)), "typeof names");
++    if (g->vectortypename)
++        edge(context, NULL, walkpointer(obj2gco(g->vectortypename)), "typeof names");
++    luaM_visitgco(L, &w, walkvisit);
++}
++
++int lua_gcstate(lua_State* L)
++{
++    return L->global->gcstate;
++}
+diff --git a/luau/VM/src/lprofile.h b/luau/VM/src/lprofile.h
+new file mode 100644
+index 0000000..2cb95c1
+--- /dev/null
++++ b/luau/VM/src/lprofile.h
+@@ -0,0 +1,70 @@
++// This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
++#pragma once
++
++#include "lobject.h"
++
++// A host's profile of this thread's VM (lprofile.cpp, lua.h "profiling"). Off, the interpreter pays one thread-local load
++// per luau_execute entry, and the VM one test of luaP_state where a C function or the host (no script instruction) allocates
++// an object or table storage or rehashes a table (luaP_uncounted's sites in lmem.cpp and ltable.cpp), at a table's first
++// touch in a frame while cold touches are tracked (13-cold-touches), at a chunk's load, at an error a protected call catches
++// and where a thread is freed or reset; a storage allocation also stores what it is for (luaP_allockind).
++struct lua_ProfileState;
++
++extern thread_local lua_ProfileState* luaP_state;
++
++// set right before a storage allocation (a table's array or hash part, a thread's stack, the string table, a function's
++// prototype arrays) and read by the allocation callback (lua_allocblock): what the memory is for; only the store when no
++// profile runs. Both are the allocating thread's, as luaP_state is: VMs on other threads allocate at the same time, and a
++// callback that read another thread's block would read, and mark, an object of that VM's heap.
++extern thread_local uint8_t luaP_allockind;
++// the collectable object an allocation callback reports (NULL for other memory)
++extern thread_local void* luaP_allocblock;
++
++// whether L's VM runs the stepping interpreter for a profile (luau_execute)
++LUAI_FUNC bool luaP_stepping(lua_State* L);
++// whether native code runs natively while the stepping interpreter counts the rest
++LUAI_FUNC bool luaP_native(lua_State* L);
++// the stepping interpreter's hook, before each instruction it dispatches
++LUAI_FUNC void luaP_step(lua_State* L, Closure* cl, const Instruction* pc);
++// native code is entered from C or resumed by a return into it: its work is booked to it until the next step
++LUAI_FUNC void luaP_nativeenter(lua_State* L, Closure* cl);
++// the interpreter was entered or left (a resumption, a call from C), while a profile runs: `frame` is where its luau_execute
++// frame sits on the C stack
++LUAI_FUNC void luaP_enter(lua_State* L, const void* frame);
++LUAI_FUNC void luaP_leave(lua_State* L, const void* frame);
++// an error was caught (luaD_rawrunprotected) at `frame` on the C stack: the interpreter's entries deeper than it are gone (a
++// build without unwind semantics, as r-engine's, skips luaP_Execute's destructor)
++LUAI_FUNC void luaP_unwound(lua_State* L, const void* frame);
++// a chunk was loaded (lvmload.cpp): its functions are registered, and the copies its compiler inlined found
++LUAI_FUNC void luaP_loaded(lua_State* L, Proto* main);
++// work the counters leave to a call (a C function's or the host's Luau's, running for a script): the objects it allocates, its
++// table storage bytes and the keys its tables' rehashes move, which a builtin's fast path counts as its own; a profile counts it
++// toward what a declined builtin call would charge on the fast path
++LUAI_FUNC void luaP_uncounted(lua_State* L, int objects, size_t bytes, int keys);
++// a script's work touched the table `o` first in the frame (lgc.cpp's cold touches, counted in lua_WorkCounters' coldtables): the
++// table an instruction with an inline cache reaches first has the charge told apart (lua_ProfileCacheSite.firsttouch)
++LUAI_FUNC void luaP_coldtouch(lua_State* L, GCObject* o);
++// a thread was freed or reset: its frames go
++LUAI_FUNC void luaP_threadgone(lua_State* L, lua_State* L1);
++// an object marked with lua_profilemark is being freed
++LUAI_FUNC void luaP_freed(lua_State* L, GCObject* o);
++// a table rehashed to fit a new key (ltable.cpp rehash, once resized): its array and hash sizes before, and the keys it
++// moved with the new one (what the work counters' `rehashed` counts); the profile's rehash hook (lua_setprofilerehash)
++LUAI_FUNC void luaP_rehash(lua_State* L, LuaTable* t, int oldarray, int oldnodes, int keys);
++
++// luau_execute holds one while it runs under a profile (an error that unwinds it may skip its destructor: the catch tells the
++// profile, luaP_unwound)
++struct luaP_Execute
++{
++    lua_State* L;
++    explicit luaP_Execute(lua_State* L)
++        : L(L)
++    {
++        luaP_enter(L, this);
++    }
++    ~luaP_Execute()
++    {
++        if (luaP_state)
++            luaP_leave(L, this);
++    }
++};
+diff --git a/luau/VM/src/lstate.cpp b/luau/VM/src/lstate.cpp
+index 724a947..4c64113 100644
+--- a/luau/VM/src/lstate.cpp
++++ b/luau/VM/src/lstate.cpp
+@@ -10,6 +10,7 @@
+ #include "ldo.h"
+ #include "ldebug.h"
+ #include "ludata.h"
++#include "lprofile.h"
+ 
+ #include <string.h>
+ 
+@@ -28,11 +29,13 @@ typedef struct LG
+ static void stack_init(lua_State* L1, lua_State* L)
+ {
+     // initialize CallInfo array
++    luaP_allockind = LUA_ALLOC_THREAD;
+     L1->base_ci = luaM_newarray(L, BASIC_CI_SIZE, CallInfo, L1->memcat);
+     L1->ci = L1->base_ci;
+     L1->size_ci = BASIC_CI_SIZE;
+     L1->end_ci = L1->base_ci + L1->size_ci - 1;
+     // initialize stack array
++    luaP_allockind = LUA_ALLOC_THREAD;
+     L1->stack = luaM_newarray(L, BASIC_STACK_SIZE + EXTRA_STACK, TValue, L1->memcat);
+     L1->stacksize = BASIC_STACK_SIZE + EXTRA_STACK;
+     TValue* stack = L1->stack;
+@@ -141,6 +144,8 @@ void luaE_freethread(lua_State* L, lua_State* L1, lua_Page* page)
+     if (g->cb.userthread)
+         g->cb.userthread(NULL, L1);
+ 
++    if (luaP_state)
++        luaP_threadgone(L, L1);
+     freestack(L, L1);
+     luaM_freegco(L, L1, sizeof(lua_State), L1->memcat, page);
+ }
+@@ -150,6 +155,8 @@ void lua_resetthread(lua_State* L)
+     api_check(L, !L->isactive);
+     api_check(L, L->status != LUA_OK || L->ci == L->base_ci);
+ 
++    if (luaP_state)
++        luaP_threadgone(L, L);
+     // close upvalues before clearing anything
+     luaF_close(L, L->stack);
+ 
+diff --git a/luau/VM/src/lstring.cpp b/luau/VM/src/lstring.cpp
+index 0012c63..2a07368 100644
+--- a/luau/VM/src/lstring.cpp
++++ b/luau/VM/src/lstring.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "lgc.h"
+ #include "lmem.h"
++#include "lprofile.h"
+ 
+ #include <string.h>
+ 
+@@ -50,6 +51,7 @@ unsigned int luaS_hash(const char* str, size_t len)
+ static void luaS_rehash(lua_State* L, int newsize, uint32_t saltmult, uint32_t saltadd)
+ {
+     global_State* g = L->global;
++    luaP_allockind = LUA_ALLOC_STRINGS;
+     TString** newhash = luaM_newarray(L, newsize, TString*, 0);
+     stringtable* tb = &g->strt;
+     uint8_t hashshift = uint8_t(32 - luaO_log2(unsigned(newsize)));
+diff --git a/luau/VM/src/ltable.cpp b/luau/VM/src/ltable.cpp
+index 98ba582..dbcb8e4 100644
+--- a/luau/VM/src/ltable.cpp
++++ b/luau/VM/src/ltable.cpp
+@@ -34,6 +34,7 @@
+ #include "lmem.h"
+ #include "lnumutils.h"
+ #include "ltm.h"
++#include "lprofile.h"
+ 
+ #include <string.h>
+ 
+@@ -624,6 +625,8 @@ static void countstored(lua_State* L, size_t bytes)
+ {
+     if (luaE_scriptinsn(L))
+         L->global->work.stored += bytes;
++    else if (luaP_state)
++        luaP_uncounted(L, 0, bytes, 0); // (a profile prices it as a builtin's fast path would)
+ }
+ 
+ static void setarrayvector(lua_State* L, LuaTable* t, int size)
+@@ -632,6 +635,7 @@ static void setarrayvector(lua_State* L, LuaTable* t, int size)
+         luaG_runerror(L, "table overflow");
+     if (size > t->sizearray)
+         countstored(L, size * sizeof(TValue));
++    luaP_allockind = LUA_ALLOC_TABLE;
+     luaM_reallocarray(L, t->array, t->sizearray, size, TValue, t->memcat);
+     TValue* array = t->array;
+     for (int i = t->sizearray; i < size; i++)
+@@ -655,6 +659,7 @@ static void setnodevector(lua_State* L, LuaTable* t, int size)
+             luaG_runerror(L, "table overflow");
+         size = twoto(lsize);
+         countstored(L, size * sizeof(LuaNode));
++        luaP_allockind = LUA_ALLOC_TABLE;
+         t->node = luaM_newarray(L, size, LuaNode, t->memcat);
+         for (i = 0; i < size; i++)
+         {
+@@ -700,6 +705,7 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
+ 
+     if (nasize != oldsizearray)
+     {
++        luaP_allockind = LUA_ALLOC_TABLE;
+         newarray = luaM_newarray(L, nasize, TValue, t->memcat);
+ 
+         if (nasize < oldsizearray)
+@@ -727,6 +733,7 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
+         // if we allocated a new array part, we have to be careful to with hash part allocation failure
+         if (oldarray != newarray)
+         {
++            luaP_allockind = LUA_ALLOC_TABLE;
+             newnode = luaM_trynewarray(L, nhsize, LuaNode, t->memcat);
+ 
+             if (newnode == nullptr)
+@@ -737,6 +744,7 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
+         }
+         else
+         {
++            luaP_allockind = LUA_ALLOC_TABLE;
+             newnode = luaM_newarray(L, nhsize, LuaNode, t->memcat);
+         }
+ 
+@@ -837,7 +845,13 @@ static void rehash(lua_State* L, LuaTable* t, int newintkey)
+         // (the keys this rehash moves: the hash part's and the new one; the array part stays)
+         if (luaE_scriptinsn(L))
+             L->global->work.rehashed += nh;
++        else if (luaP_state)
++            luaP_uncounted(L, 0, 0, nh); // (a profile prices it as a builtin's fast path would)
++        // (the hash part's size before, for a profile's rehash hook)
++        int oldnodes = t->node == dummynode ? 0 : sizenode(t);
+         resize(L, t, t->sizearray, nh);
++        if (luaP_state)
++            luaP_rehash(L, t, t->sizearray, oldnodes, nh);
+         return;
+     }
+ 
+@@ -892,9 +906,18 @@ static void rehash(lua_State* L, LuaTable* t, int newintkey)
+ 
+     if (luaE_scriptinsn(L))
+         L->global->work.rehashed += totaluse;
++    else if (luaP_state)
++        luaP_uncounted(L, 0, 0, totaluse); // (a profile prices it as a builtin's fast path would)
++
++    // (the sizes before, for a profile's rehash hook)
++    int oldasize = t->sizearray;
++    int oldnodes = t->node == dummynode ? 0 : sizenode(t);
+ 
+     // resize the table to new computed sizes
+     resize(L, t, nasize, nh);
++
++    if (luaP_state)
++        luaP_rehash(L, t, oldasize, oldnodes, totaluse);
+ }
+ 
+ /*
+@@ -1334,6 +1357,7 @@ LuaTable* luaH_clone(lua_State* L, LuaTable* tt)
+     if (tt->sizearray)
+     {
+         countstored(L, tt->sizearray * sizeof(TValue));
++        luaP_allockind = LUA_ALLOC_TABLE;
+         t->array = luaM_newarray(L, tt->sizearray, TValue, t->memcat);
+         maybesetaboundary(t, getaboundary(tt));
+         t->sizearray = tt->sizearray;
+@@ -1345,6 +1369,7 @@ LuaTable* luaH_clone(lua_State* L, LuaTable* tt)
+     {
+         int size = 1 << tt->lsizenode;
+         countstored(L, size * sizeof(LuaNode));
++        luaP_allockind = LUA_ALLOC_TABLE;
+         t->node = luaM_newarray(L, size, LuaNode, t->memcat);
+         t->lsizenode = tt->lsizenode;
+         t->nodemask8 = tt->nodemask8;
+diff --git a/luau/VM/src/lvmexecute.cpp b/luau/VM/src/lvmexecute.cpp
+index 0f19fbf..fb1a759 100644
+--- a/luau/VM/src/lvmexecute.cpp
++++ b/luau/VM/src/lvmexecute.cpp
+@@ -14,6 +14,7 @@
+ #include "lbuiltins.h"
+ #include "lnumutils.h"
+ #include "lbytecode.h"
++#include "lprofile.h"
+ 
+ #include <string.h>
+ 
+@@ -290,10 +291,13 @@ static void luau_execute(lua_State* L)
+         L->global->work.hostcalls++;
+ 
+ #if !(defined(_MSC_VER) && _MSC_VER < 1930)
+-    if ((L->ci->flags & LUA_CALLINFO_NATIVE) && !SingleStep)
++    // (native code runs natively while a profile steps the rest)
++    if ((L->ci->flags & LUA_CALLINFO_NATIVE) && (!SingleStep || luaP_native(L)))
+     {
+         Proto* p = L->ci->p;
+         LUAU_ASSERT(p->execdata);
++        if (SingleStep)
++            luaP_nativeenter(L, clvalue(L->ci->func));
+ 
+         if (L->global->ecb.enter(L, p) == 0)
+             return;
+@@ -332,6 +336,10 @@ reentry:
+                     goto exit;
+             }
+ 
++            // a host's profile counts and books this instruction (lprofile.cpp)
++            if (luaP_state)
++                luaP_step(L, cl, pc);
++
+ #if VM_USE_CGOTO
+             VM_COUNT_OP(LUAU_INSN_OP(*pc));
+             VM_CONTINUE(LUAU_INSN_OP(*pc));
+@@ -1129,7 +1137,7 @@ reentry:
+                     // codeentry may point to NATIVECALL instruction when proto is compiled to native code
+                     // this will result in execution continuing in native code, and is equivalent to if (p->execdata) but has no additional overhead
+                     // note that p->codeentry may point *outside* of p->code..p->code+p->sizecode, but that pointer never gets saved to savedpc.
+-                    pc = SingleStep ? p->code : p->codeentry;
++                    pc = (SingleStep && !luaP_native(L)) ? p->code : p->codeentry;
+                     if ((ccl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && !(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
+                         L->global->work.hostcalls++;
+                     cl = ccl;
+@@ -1246,7 +1254,7 @@ reentry:
+                     // codeentry may point to NATIVECALL instruction when proto is compiled to native code
+                     // this will result in execution continuing in native code, and is equivalent to if (p->execdata) but has no additional overhead
+                     // note that p->codeentry may point *outside* of p->code..p->code+p->sizecode, but that pointer never gets saved to savedpc.
+-                    pc = SingleStep ? p->code : p->codeentry;
++                    pc = (SingleStep && !luaP_native(L)) ? p->code : p->codeentry;
+                     if ((ccl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && !(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
+                         L->global->work.hostcalls++;
+                     cl = ccl;
+@@ -1339,8 +1347,10 @@ reentry:
+                 LUAU_ASSERT(cip->p != nullptr);
+                 Proto* nextproto = cip->p;
+ 
+-                if (LUAU_UNLIKELY((cip->flags & LUA_CALLINFO_NATIVE) && !SingleStep))
++                if (LUAU_UNLIKELY((cip->flags & LUA_CALLINFO_NATIVE) && (!SingleStep || luaP_native(L))))
+                 {
++                    if (SingleStep)
++                        luaP_nativeenter(L, nextcl);
+                     if (L->global->ecb.enter(L, nextproto) == 1)
+                         goto reentry;
+                     else
+@@ -3802,7 +3812,7 @@ reentry:
+                     Proto* p = L->ci->p;
+ 
+                     // reentry into the call (see LOP_CALL for description of how native calls are handled with 'codeentry')
+-                    pc = SingleStep ? p->code : p->codeentry;
++                    pc = (SingleStep && !luaP_native(L)) ? p->code : p->codeentry;
+                     if ((fcl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && !(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
+                         L->global->work.hostcalls++;
+                     cl = fcl;
+@@ -4013,6 +4023,17 @@ exit:;
+ 
+ void luau_execute(lua_State* L)
+ {
++    // a host's profile follows every entry into the interpreter, and steps every thread of its VM while it counts (lprofile.cpp)
++    if (LUAU_UNLIKELY(luaP_state != NULL))
++    {
++        luaP_Execute profiled(L);
++        if (L->singlestep || luaP_stepping(L))
++            luau_execute<true>(L);
++        else
++            luau_execute<false>(L);
++        return;
++    }
++
+     if (L->singlestep)
+         luau_execute<true>(L);
+     else
+diff --git a/luau/VM/src/lvmload.cpp b/luau/VM/src/lvmload.cpp
+index 3e8fd3a..aa19796 100644
+--- a/luau/VM/src/lvmload.cpp
++++ b/luau/VM/src/lvmload.cpp
+@@ -13,6 +13,7 @@
+ #include "lmem.h"
+ #include "lbytecode.h"
+ #include "lapi.h"
++#include "lprofile.h"
+ 
+ #include <string.h>
+ 
+@@ -46,6 +47,7 @@ struct TempBuffer
+     {
+         LUAU_ASSERT(this->L == nullptr);
+         this->L = L;
++        luaP_allockind = LUA_ALLOC_PROTO;
+         this->data = luaM_newarray(L, count, T, 0);
+         this->count = count;
+     }
+@@ -519,6 +521,7 @@ static void loadProto(
+                 // transform v1 into v2 format
+                 int headersize = typesize > 127 ? 4 : 3;
+ 
++                luaP_allockind = LUA_ALLOC_PROTO;
+                 p->typeinfo = luaM_newarray(L, headersize + typesize, uint8_t, p->memcat);
+                 p->sizetypeinfo = headersize + typesize;
+ 
+@@ -549,6 +552,7 @@ static void loadProto(
+             {
+                 uint8_t* types = (uint8_t*)data + offset;
+ 
++                luaP_allockind = LUA_ALLOC_PROTO;
+                 p->typeinfo = luaM_newarray(L, typesize, uint8_t, p->memcat);
+                 p->sizetypeinfo = typesize;
+                 memcpy(p->typeinfo, types, typesize);
+@@ -563,6 +567,7 @@ static void loadProto(
+     }
+ 
+     const int sizecode = readVarInt(data, size, offset);
++    luaP_allockind = LUA_ALLOC_PROTO;
+     p->code = luaM_newarray(L, sizecode, Instruction, p->memcat);
+     p->sizecode = sizecode;
+ 
+@@ -572,6 +577,7 @@ static void loadProto(
+     p->codeentry = p->code;
+ 
+     const int sizek = readVarInt(data, size, offset);
++    luaP_allockind = LUA_ALLOC_PROTO;
+     p->k = luaM_newarray(L, sizek, TValue, p->memcat);
+     p->sizek = sizek;
+ 
+@@ -801,6 +807,7 @@ static void loadProto(
+     }
+ 
+     const int sizep = readVarInt(data, size, offset);
++    luaP_allockind = LUA_ALLOC_PROTO;
+     p->p = luaM_newarray(L, sizep, Proto*, p->memcat);
+     p->sizep = sizep;
+ 
+@@ -827,6 +834,7 @@ static void loadProto(
+         int absoffset = (p->sizecode + 3) & ~3;
+ 
+         const int sizelineinfo = absoffset + intervals * sizeof(int);
++        luaP_allockind = LUA_ALLOC_PROTO;
+         p->lineinfo = luaM_newarray(L, sizelineinfo, uint8_t, p->memcat);
+         p->sizelineinfo = sizelineinfo;
+ 
+@@ -852,6 +860,7 @@ static void loadProto(
+     if (debuginfo)
+     {
+         const int sizelocvars = readVarInt(data, size, offset);
++        luaP_allockind = LUA_ALLOC_PROTO;
+         p->locvars = luaM_newarray(L, sizelocvars, LocVar, p->memcat);
+         p->sizelocvars = sizelocvars;
+ 
+@@ -869,6 +878,7 @@ static void loadProto(
+         const int sizeupvalues = readVarInt(data, size, offset);
+         LUAU_ASSERT(sizeupvalues == p->nups);
+ 
++        luaP_allockind = LUA_ALLOC_PROTO;
+         p->upvalues = luaM_newarray(L, sizeupvalues, TString*, p->memcat);
+         p->sizeupvalues = sizeupvalues;
+ 
+@@ -1008,6 +1018,10 @@ static int loadsafe(
+             p->flags |= LUAU_PROTO_WORK_NATIVE;
+     }
+ 
++    // (a host's profile registers the chunk's functions: lprofile.cpp)
++    if (luaP_state)
++        luaP_loaded(L, main);
++
+     luaC_threadbarrier(L);
+ 
+     Closure* cl = luaF_newLclosure(L, 0, envt, main);
+@@ -1114,6 +1128,7 @@ static int loadlazysafe(lua_State* L, LuauLazyChunk* chunk, const char* chunknam
+ 
+     // string table: just the offsets, a string is created when a function that uses it is built
+     unsigned int stringCount = readVarInt(data, size, offset);
++    luaP_allockind = LUA_ALLOC_PROTO;
+     chunk->stringOffsets = luaM_newarray(L, stringCount, uint32_t, chunk->memcat);
+     chunk->stringCount = stringCount;
+ 
+@@ -1129,6 +1144,7 @@ static int loadlazysafe(lua_State* L, LuauLazyChunk* chunk, const char* chunknam
+     readUserdataRemapping(L, chunk->typesversion, strings, chunk->userdataRemapping, data, size, offset);
+ 
+     unsigned int protoCount = readVarInt(data, size, offset);
++    luaP_allockind = LUA_ALLOC_PROTO;
+     chunk->protoOffsets = luaM_newarray(L, protoCount, uint32_t, chunk->memcat);
+     chunk->protoCount = protoCount;
+ 
+@@ -1184,6 +1200,7 @@ static void runLazyLoad(lua_State* L, void* ud)
+ {
+     LazyLoadContext* ctx = static_cast<LazyLoadContext*>(ud);
+ 
++    luaP_allockind = LUA_ALLOC_PROTO;
+     LuauLazyChunk* chunk = luaM_newarray(L, 1, LuauLazyChunk, L->activememcat);
+     memset(chunk, 0, sizeof(LuauLazyChunk));
+     chunk->data = ctx->data;

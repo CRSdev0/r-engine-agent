@@ -1,0 +1,15 @@
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/E1 Script
+ReplicatedStorage/E1 .Disabled = false
+ReplicatedStorage/E1 @m = number:1
+ReplicatedStorage/E2 Script
+ReplicatedStorage/E2 .Disabled = false
+ReplicatedStorage/E2 #tags = m1
+ReplicatedStorage/E3 Script
+ReplicatedStorage/E3 .Disabled = false
+ReplicatedStorage/E3 @m = number:1
+ReplicatedStorage/E3 #tags = m1
+ReplicatedStorage/E4 Folder
+ReplicatedStorage/E5 Folder
+ReplicatedStorage/E5 @j = number:1
+ReplicatedStorage/E5 #tags = n

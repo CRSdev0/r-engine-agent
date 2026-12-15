@@ -1,0 +1,171 @@
+{
+	"tops": [
+		"Lighting",
+		"Players",
+		"ReplicatedFirst",
+		"ReplicatedStorage",
+		"ServerScriptService",
+		"SoundService",
+		"StarterGui",
+		"StarterPlayer",
+		"TextChatService",
+		"Workspace"
+	],
+	"all": [],
+	"at": {
+		"ReplicatedStorage/PartI": [
+			"Anchored",
+			"CFrame",
+			"CastShadow",
+			"CollisionGroup",
+			"Color",
+			"Locked",
+			"Massless",
+			"Material",
+			"Reflectance",
+			"Shape",
+			"Size",
+			"Transparency"
+		],
+		"ReplicatedStorage/PartC": [
+			"Color"
+		],
+		"ReplicatedStorage/PartCF": [
+			"CFrame"
+		],
+		"ReplicatedStorage/PartPos": [
+			"Position"
+		],
+		"ReplicatedStorage/PartPosCF": [
+			"CFrame",
+			"Position"
+		],
+		"ReplicatedStorage/LabelI": [
+			"AnchorPoint",
+			"BackgroundColor3",
+			"BackgroundTransparency",
+			"Font",
+			"LayoutOrder",
+			"RichText",
+			"Rotation",
+			"Text",
+			"TextColor3",
+			"TextSize",
+			"TextXAlignment",
+			"Visible",
+			"ZIndex"
+		],
+		"ReplicatedStorage/LabelFont": [
+			"FontFace"
+		],
+		"ReplicatedStorage/LabelFontFace": [
+			"Font",
+			"FontFace"
+		],
+		"ReplicatedStorage/PartSizes": [
+			"Size"
+		],
+		"ReplicatedStorage/PartColors": [
+			"BrickColor",
+			"Color"
+		],
+		"ReplicatedStorage/NumI": [
+			"Value"
+		],
+		"ReplicatedStorage/IntBig": [
+			"Value"
+		],
+		"ReplicatedStorage/IntF": [
+			"Value"
+		],
+		"ReplicatedStorage/IntN": [
+			"Value"
+		],
+		"ReplicatedStorage/ZBig": [
+			"LayoutOrder",
+			"ZIndex"
+		],
+		"ReplicatedStorage/ZNaNish": [
+			"ZIndex"
+		],
+		"ReplicatedStorage/StrI": [
+			"Value"
+		],
+		"ReplicatedStorage/BoolI": [
+			"Value"
+		],
+		"ReplicatedStorage/V3I": [
+			"Value"
+		],
+		"ReplicatedStorage/C3I": [
+			"Value"
+		],
+		"ReplicatedStorage/CFI": [
+			"Value"
+		],
+		"ReplicatedStorage/ImgI": [
+			"Image",
+			"ImageColor3",
+			"ScaleType"
+		],
+		"ReplicatedStorage/DecalI": [
+			"Face",
+			"Texture"
+		],
+		"ReplicatedStorage/SoundI": [
+			"Looped",
+			"PlaybackSpeed",
+			"SoundId",
+			"Volume"
+		],
+		"ReplicatedStorage/ModelI": [
+			"LevelOfDetail",
+			"ModelStreamingMode"
+		],
+		"ReplicatedStorage/ScriptI": [
+			"Disabled",
+			"RunContext"
+		],
+		"Workspace": [
+			"FallenPartsDestroyHeight",
+			"Gravity",
+			"SignalBehavior",
+			"StreamingEnabled"
+		],
+		"Workspace/Terrain": [
+			"WaterColor",
+			"WaterTransparency"
+		],
+		"Players": [
+			"CharacterAutoLoads",
+			"MaxPlayers",
+			"RespawnTime"
+		],
+		"Lighting": [
+			"Ambient",
+			"Brightness",
+			"ClockTime",
+			"GlobalShadows",
+			"Technology"
+		],
+		"StarterPlayer": [
+			"CameraMaxZoomDistance",
+			"CharacterWalkSpeed",
+			"DevComputerMovementMode"
+		],
+		"SoundService": [
+			"AmbientReverb",
+			"RespectFilteringEnabled"
+		],
+		"StarterGui": [
+			"ResetPlayerGuiOnSpawn",
+			"ScreenOrientation"
+		],
+		"ServerScriptService": [
+			"LoadStringEnabled"
+		],
+		"TextChatService": [
+			"ChatVersion"
+		]
+	}
+}

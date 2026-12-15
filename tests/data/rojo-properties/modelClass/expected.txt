@@ -1,0 +1,5 @@
+Model Configuration
+Model @r = number:1
+Model #tags = root
+Model/Kid NumberValue
+Model/Kid .Value = 5

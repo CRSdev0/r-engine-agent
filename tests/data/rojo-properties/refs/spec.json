@@ -1,0 +1,14 @@
+{
+	"tops": [
+		"ReplicatedStorage",
+		"Workspace"
+	],
+	"all": [
+		"Value",
+		"PrimaryPart",
+		"Part0",
+		"Part1",
+		"Adornee"
+	],
+	"at": {}
+}

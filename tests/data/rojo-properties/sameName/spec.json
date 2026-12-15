@@ -1,0 +1,29 @@
+{
+	"tops": [
+		"ReplicatedStorage",
+		"ServerStorage",
+		"Workspace"
+	],
+	"all": [
+		"Value",
+		"Disabled",
+		"RunContext"
+	],
+	"at": {
+		"ReplicatedStorage/S1/x": [
+			"Value"
+		],
+		"ReplicatedStorage/S3/sub/b": [
+			"Value"
+		],
+		"ReplicatedStorage/S4/c": [
+			"Value"
+		],
+		"ReplicatedStorage/S4/b": [
+			"Value"
+		],
+		"ReplicatedStorage/S6/C": [
+			"Value"
+		]
+	}
+}

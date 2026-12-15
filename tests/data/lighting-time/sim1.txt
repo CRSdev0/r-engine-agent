@@ -1,0 +1,74 @@
+s start clock=13.710000038146973 tod=13:42:36 min=822.60000000000002
+s 01 ClockTime=7.1116999999999999 ok clock=7.1116666793823242 tod=07:06:42 min=426.69999999999999 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 02 ClockTime=7.1116999999999999 ok clock=7.1116666793823242 tod=07:06:42 min=426.69999999999999 ev=
+s 03 TimeOfDay=07:06:42 ok clock=7.1116666793823242 tod=07:06:42 min=426.69999999999999 ev=
+s 04 TimeOfDay=07:06:42 ok clock=7.1116666793823242 tod=07:06:42 min=426.69999999999999 ev=
+s 05 TimeOfDay=13:42:36 ok clock=13.710000038146973 tod=13:42:36 min=822.60000000000002 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 06 ClockTime=13.710000000000001 ok clock=13.710000038146973 tod=13:42:36 min=822.60000000000002 ev=
+s 07 ClockTime=25.5 ok clock=0 tod=00:00:00 min=0 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 08 ClockTime=-1.25 ok clock=0 tod=00:00:00 min=0 ev=
+s 09 ClockTime=24 ok clock=0 tod=00:00:00 min=0 ev=
+s 10 ClockTime=48 ok clock=0 tod=00:00:00 min=0 ev=
+s 11 ClockTime=13.999999900000001 ok clock=14 tod=14:00:00 min=840 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 12 ClockTime=0.0001 ok clock=0 tod=00:00:00 min=0 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 13 ClockTime=12.000138888 ok clock=12 tod=12:00:00 min=720 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 14 ClockTime=12.000416 ok clock=12.000277519226074 tod=12:00:01 min=720.01666666666665 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 15 ClockTime=1000000000 ok clock=0 tod=00:00:00 min=0 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 16 ClockTime=-1000000000 ok clock=0 tod=00:00:00 min=0 ev=
+s 17 ClockTime=inf ok clock=0 tod=00:00:00 min=0 ev=
+s 18 ClockTime=-nan(ind) ok clock=20.764444351196289 tod=20:45:52 min=1245.8666666666666 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 19 ClockTime=7.5 ok clock=7.5 tod=07:30:00 min=450 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 20 TimeOfDay=25:00:00 ok clock=1 tod=01:00:00 min=60 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 21 TimeOfDay=24:00:00 ok clock=0 tod=00:00:00 min=0 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 22 TimeOfDay=7 ok clock=7 tod=07:00:00 min=420 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 23 TimeOfDay=7:30 ok clock=7.5 tod=07:30:00 min=450 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 24 TimeOfDay=1:2:3 ok clock=1.034166693687439 tod=01:02:03 min=62.049999999999997 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 25 TimeOfDay=07:30:15.5 ok clock=7.5041666030883789 tod=07:30:15 min=450.25 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 26 TimeOfDay=12:60:61 ok clock=13.016944885253906 tod=13:01:01 min=781.01666666666665 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 27 TimeOfDay=-1:00:00 ok clock=23 tod=23:00:00 min=1380 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 28 TimeOfDay= 13:00:00 err bad lexical cast: source type value could not be interpreted as target clock=23 tod=23:00:00 min=1380 ev=
+s 29 TimeOfDay=13:00:00  err bad lexical cast: source type value could not be interpreted as target clock=23 tod=23:00:00 min=1380 ev=
+s 30 TimeOfDay=abc err bad lexical cast: source type value could not be interpreted as target clock=23 tod=23:00:00 min=1380 ev=
+s 31 TimeOfDay= err invalid string position clock=23 tod=23:00:00 min=1380 ev=
+s 32 TimeOfDay=100:00:00 ok clock=4 tod=04:00:00 min=240 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 33 TimeOfDay=9 ok clock=9 tod=09:00:00 min=540 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 34 Minutes=600.5 ok clock=10.008333206176758 tod=10:00:30 min=600.5 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 35 Minutes=-30 ok clock=23.5 tod=23:30:00 min=1410 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+s 36 Minutes=1500 ok clock=1 tod=01:00:00 min=60 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c start clock=1 tod=01:00:00 min=60
+c 01 ClockTime=7.1116999999999999 ok clock=7.1116666793823242 tod=07:06:42 min=426.69999999999999 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 02 ClockTime=7.1116999999999999 ok clock=7.1116666793823242 tod=07:06:42 min=426.69999999999999 ev=
+c 03 TimeOfDay=07:06:42 ok clock=7.1116666793823242 tod=07:06:42 min=426.69999999999999 ev=
+c 04 TimeOfDay=07:06:42 ok clock=7.1116666793823242 tod=07:06:42 min=426.69999999999999 ev=
+c 05 TimeOfDay=13:42:36 ok clock=13.710000038146973 tod=13:42:36 min=822.60000000000002 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 06 ClockTime=13.710000000000001 ok clock=13.710000038146973 tod=13:42:36 min=822.60000000000002 ev=
+c 07 ClockTime=25.5 ok clock=0 tod=00:00:00 min=0 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 08 ClockTime=-1.25 ok clock=0 tod=00:00:00 min=0 ev=
+c 09 ClockTime=24 ok clock=0 tod=00:00:00 min=0 ev=
+c 10 ClockTime=48 ok clock=0 tod=00:00:00 min=0 ev=
+c 11 ClockTime=13.999999900000001 ok clock=14 tod=14:00:00 min=840 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 12 ClockTime=0.0001 ok clock=0 tod=00:00:00 min=0 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 13 ClockTime=12.000138888 ok clock=12 tod=12:00:00 min=720 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 14 ClockTime=12.000416 ok clock=12.000277519226074 tod=12:00:01 min=720.01666666666665 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 15 ClockTime=1000000000 ok clock=0 tod=00:00:00 min=0 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 16 ClockTime=-1000000000 ok clock=0 tod=00:00:00 min=0 ev=
+c 17 ClockTime=inf ok clock=0 tod=00:00:00 min=0 ev=
+c 18 ClockTime=-nan(ind) ok clock=20.764444351196289 tod=20:45:52 min=1245.8666666666666 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 19 ClockTime=7.5 ok clock=7.5 tod=07:30:00 min=450 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 20 TimeOfDay=25:00:00 ok clock=1 tod=01:00:00 min=60 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 21 TimeOfDay=24:00:00 ok clock=0 tod=00:00:00 min=0 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 22 TimeOfDay=7 ok clock=7 tod=07:00:00 min=420 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 23 TimeOfDay=7:30 ok clock=7.5 tod=07:30:00 min=450 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 24 TimeOfDay=1:2:3 ok clock=1.034166693687439 tod=01:02:03 min=62.049999999999997 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 25 TimeOfDay=07:30:15.5 ok clock=7.5041666030883789 tod=07:30:15 min=450.25 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 26 TimeOfDay=12:60:61 ok clock=13.016944885253906 tod=13:01:01 min=781.01666666666665 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 27 TimeOfDay=-1:00:00 ok clock=23 tod=23:00:00 min=1380 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 28 TimeOfDay= 13:00:00 err bad lexical cast: source type value could not be interpreted as target clock=23 tod=23:00:00 min=1380 ev=
+c 29 TimeOfDay=13:00:00  err bad lexical cast: source type value could not be interpreted as target clock=23 tod=23:00:00 min=1380 ev=
+c 30 TimeOfDay=abc err bad lexical cast: source type value could not be interpreted as target clock=23 tod=23:00:00 min=1380 ev=
+c 31 TimeOfDay= err invalid string position clock=23 tod=23:00:00 min=1380 ev=
+c 32 TimeOfDay=100:00:00 ok clock=4 tod=04:00:00 min=240 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 33 TimeOfDay=9 ok clock=9 tod=09:00:00 min=540 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 34 Minutes=600.5 ok clock=10.008333206176758 tod=10:00:30 min=600.5 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 35 Minutes=-30 ok clock=23.5 tod=23:30:00 min=1410 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime
+c 36 Minutes=1500 ok clock=1 tod=01:00:00 min=60 ev=C:TimeOfDay,P:TimeOfDay,C:ClockTime,P:ClockTime

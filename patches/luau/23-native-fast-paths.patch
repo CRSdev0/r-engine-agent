@@ -1,0 +1,246 @@
+# Topic: native execution fast paths (hybrid fast longjmp, nil-on-absent table writes, workoff early-outs)
+#
+# What it does:
+# 1. Adds a hybrid setjmp/longjmp fast path inside luaD_rawrunprotected / luaD_throw when C++ exceptions are
+#    enabled (the default build). Pure Luau protected calls and coroutine resumes unwind via direct register
+#    restore (clearing _JUMP_BUFFER.Frame on Windows x64 MSVC to bypass RtlUnwindEx SEH table walks), while
+#    unprotected C/Rust re-entry points (lua_call, lua_gettable, lua_settable, lua_getfield, lua_setfield)
+#    temporarily clear errorjmp via an RAII guard so any error crossing a C++/Rust frame with live locals
+#    throws lua_exception and runs all C++/Rust destructors cleanly.
+# 2. When work counting is disabled (workoff != 0, e.g. --native execution), luaV_settable skips allocating
+#    a new hash slot and rehashing when assigning nil to an absent table key (after checking readonly and
+#    nil/NaN key errors), and lua_workhostnanos/lua_workhostcalls return immediately.
+#
+# Why upstream lacks it: upstream always throws C++ exceptions on Windows (~2 us/error via RtlUnwindEx) and
+# allocates tombstone slots on t[missing] = nil; r-engine keeps default work-counted runs unchanged for profiler
+# and parity accuracy.
+diff --git a/luau/VM/src/lapi.cpp b/luau/VM/src/lapi.cpp
+index 9156ffa..9c91386 100644
+--- a/luau/VM/src/lapi.cpp
++++ b/luau/VM/src/lapi.cpp
+@@ -25,6 +25,24 @@
+ 
+ #include <string.h>
+ 
++namespace
++{
++// Any host C/Rust frame calling unprotected C API hooks that can re-enter Luau (metamethods, callbacks) may hold
++// live C++/Rust locals expecting stack unwinding; clearing errorjmp forces luaD_throw to throw lua_exception.
++struct SuppressFastJmp
++{
++    global_State* g;
++    struct lua_jmpbuf* prev;
++    explicit SuppressFastJmp(lua_State* L)
++        : g(L->global)
++        , prev(L->global->errorjmp)
++    {
++        g->errorjmp = NULL;
++    }
++    ~SuppressFastJmp() { g->errorjmp = prev; }
++};
++} // namespace
++
+ LUAU_FASTFLAG(LuauGcTraceUdata)
+ LUAU_FASTFLAG(LuauSaltedInterningTable)
+ 
+@@ -813,6 +831,7 @@ int lua_gettable(lua_State* L, int idx)
+     luaC_threadbarrier(L);
+     StkId t = index2addr(L, idx);
+     api_checkvalidindex(L, t);
++    SuppressFastJmp suppress(L);
+     luaV_gettable(L, t, L->top - 1, L->top - 1);
+     return ttype(L->top - 1);
+ }
+@@ -825,6 +844,7 @@ int lua_getfield(lua_State* L, int idx, const char* k)
+     api_checkvalidindex(L, t);
+     TValue key;
+     setsvalue(L, &key, luaS_new(L, k));
++    SuppressFastJmp suppress(L);
+     luaV_gettable(L, t, &key, L->top);
+     api_incr_top(L);
+     return ttype(L->top - 1);
+@@ -970,6 +990,7 @@ void lua_settable(lua_State* L, int idx)
+     api_checknelems(L, 2);
+     StkId t = index2addr(L, idx);
+     api_checkvalidindex(L, t);
++    SuppressFastJmp suppress(L);
+     luaV_settable(L, t, L->top - 2, L->top - 1);
+     L->top -= 2; // pop index and value
+ }
+@@ -981,6 +1002,7 @@ void lua_setfield(lua_State* L, int idx, const char* k)
+     api_checkvalidindex(L, t);
+     TValue key;
+     setsvalue(L, &key, luaS_new(L, k));
++    SuppressFastJmp suppress(L);
+     luaV_settable(L, t, &key, L->top - 1);
+     L->top--;
+ }
+@@ -1123,6 +1145,7 @@ void lua_call(lua_State* L, int nargs, int nresults)
+ 
+     StkId func = L->top - (nargs + 1);
+ 
++    SuppressFastJmp suppress(L);
+     luaD_call(L, func, nresults);
+ 
+     adjustresults(L, nresults);
+@@ -1555,12 +1578,16 @@ void lua_setworkexempt(lua_State* L, int idx)
+ 
+ void lua_workhostcalls(lua_State* L, int calls)
+ {
++    if (L->global->workoff)
++        return;
+     if (luaE_scriptwork(L))
+         L->global->work.hostcalls += calls;
+ }
+ 
+ void lua_workhostnanos(lua_State* L, int nanos)
+ {
++    if (L->global->workoff)
++        return;
+     // (also for a constructor the engine's wrapper calls for a script: the host's work for a script)
+     if (L->global->work.muted == 0 && luaE_workframe(L, L->ci) != 0)
+         L->global->work.hostnanos += nanos;
+diff --git a/luau/VM/src/ldo.cpp b/luau/VM/src/ldo.cpp
+index 1b7dffa..a277815 100644
+--- a/luau/VM/src/ldo.cpp
++++ b/luau/VM/src/ldo.cpp
+@@ -27,8 +27,8 @@ static void luaD_floatunwound(lua_State* L, int depth)
+     }
+ }
+ 
+-#if LUA_USE_LONGJMP
+ #include <setjmp.h>
++#if LUA_USE_LONGJMP
+ #include <stdlib.h>
+ #else
+ #include <stdexcept>
+@@ -47,7 +47,6 @@ LUAU_FASTFLAGVARIABLE(LuauIsYieldableSimplify)
+ ** =======================================================
+ */
+ 
+-#if LUA_USE_LONGJMP
+ struct lua_jmpbuf
+ {
+     lua_jmpbuf* volatile prev;
+@@ -64,6 +63,8 @@ struct lua_jmpbuf
+ #define LUAU_LONGJMP(buf, code) longjmp(buf, code)
+ #endif
+ 
++#if LUA_USE_LONGJMP
++
+ int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
+ {
+     lua_jmpbuf jb;
+@@ -73,7 +74,14 @@ int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
+     // (the interpreter's entries in progress: an error that unwinds some skips their exits, luaD_floatunwound)
+     const int floatdepth = L->global->floatdepth;
+ 
+-    if (LUAU_SETJMP(jb.buf) == 0)
++    int jumped = LUAU_SETJMP(jb.buf);
++#if defined(_WIN64) && defined(_MSC_VER)
++    // Clear Frame so MSVC x64 longjmp restores registers directly like POSIX _longjmp instead of walking SEH tables.
++    if (jumped == 0)
++        reinterpret_cast<_JUMP_BUFFER*>(jb.buf)->Frame = 0;
++#endif
++
++    if (jumped == 0)
+         f(L, ud);
+     else
+     {
+@@ -146,17 +154,56 @@ private:
+     int status;
+ };
+ 
++static LUAU_NOINLINE int luaD_rawrunprotected_fast(lua_State* L, Pfunc f, void* ud, lua_jmpbuf* jb)
++{
++    jb->prev = L->global->errorjmp;
++    jb->status = 0;
++    L->global->errorjmp = jb;
++
++    int jumped = LUAU_SETJMP(jb->buf);
++#if defined(_WIN64) && defined(_MSC_VER)
++    // Clear Frame so MSVC x64 longjmp restores registers directly like POSIX _longjmp instead of walking SEH tables.
++    if (jumped == 0)
++        reinterpret_cast<_JUMP_BUFFER*>(jb->buf)->Frame = 0;
++#endif
++
++    if (jumped == 0)
++    {
++        f(L, ud);
++        L->global->errorjmp = jb->prev;
++        return 0;
++    }
++
++    L->global->errorjmp = jb->prev;
++    return jb->status;
++}
++
++struct ErrorJmpRestore
++{
++    global_State* g;
++    lua_jmpbuf* prev;
++    ~ErrorJmpRestore() { g->errorjmp = prev; }
++};
++
+ int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
+ {
+     int status = 0;
+     // The interpreter's entries in progress: an error that unwinds some skips their exits, built without unwind semantics (no /EHsc),
+     // so the count and the float mode are put back once it is caught (luaD_floatunwound)
+     const int floatdepth = L->global->floatdepth;
++    lua_jmpbuf jb;
++    ErrorJmpRestore restore{L->global, L->global->errorjmp};
+ 
+     try
+     {
+-        f(L, ud);
+-        return 0;
++        status = luaD_rawrunprotected_fast(L, f, ud, &jb);
++        if (status != 0)
++        {
++            luaD_floatunwound(L, floatdepth);
++            if (luaP_state)
++                luaP_unwound(L, &jb);
++        }
++        return status;
+     }
+     catch (lua_exception& e)
+     {
+@@ -198,6 +245,12 @@ int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
+ 
+ l_noret luaD_throw(lua_State* L, int errcode)
+ {
++    if (lua_jmpbuf* jb = L->global->errorjmp)
++    {
++        jb->status = errcode;
++        LUAU_LONGJMP(jb->buf, 1);
++    }
++
+     throw lua_exception(L, errcode);
+ }
+ #endif
+diff --git a/luau/VM/src/lvmutils.cpp b/luau/VM/src/lvmutils.cpp
+index f5c81fa..4ec3321 100644
+--- a/luau/VM/src/lvmutils.cpp
++++ b/luau/VM/src/lvmutils.cpp
+@@ -325,6 +325,20 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
+                 if (h->readonly)
+                     luaG_readonlyerror(L);
+ 
++                if (LUAU_UNLIKELY(L->global->workoff != 0 && oldval == luaO_nilobject && ttisnil(val)))
++                {
++                    if (ttisnil(key))
++                        luaG_runerror(L, "table index is nil");
++                    if (ttisnumber(key) && luai_numisnan(nvalue(key)))
++                        luaG_runerror(L, "table index is NaN");
++                    if (ttisvector(key) && luai_vecisnan(vvalue(key)))
++                        luaG_runerror(L, "table index contains NaN");
++                    if (LUAU_UNLIKELY(h->safeenv == 2))
++                        h->safeenv = 0;
++                    invalidateTMcache(h);
++                    return;
++                }
++
+                 // luaH_set would work but would repeat the lookup so we use luaH_setslot that can reuse oldval if it's safe
+                 TValue* newval = luaH_setslot(L, h, oldval, key);
+ 

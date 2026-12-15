@@ -1,0 +1,19 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"Nest": {
+				"$path": "nest",
+				"$properties": {
+					"Tags": [
+						"nest"
+					]
+				},
+				"$attributes": {
+					"outer": 1
+				}
+			}
+		}
+	}
+}

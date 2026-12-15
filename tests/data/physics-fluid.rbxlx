@@ -1,0 +1,9 @@
+<roblox version="4">
+	<Item class="Workspace" referent="Workspace"><Properties>
+		<string name="Name">Workspace</string>
+		<token name="NextGenerationPhysicsSolver">2</token>
+		<token name="FluidForces">1</token>
+		<float name="AirDensity">0.0024</float>
+		<Vector3 name="GlobalWind"><X>0</X><Y>0</Y><Z>3</Z></Vector3>
+	</Properties></Item>
+</roblox>

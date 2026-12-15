@@ -1,0 +1,139 @@
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/F1 Script
+ReplicatedStorage/F1 .Disabled = true
+ReplicatedStorage/F1 .RunContext = Enum.RunContext.Client
+ReplicatedStorage/F1 .Source = "print('a')"
+ReplicatedStorage/F1 @n = number:2
+ReplicatedStorage/F10a Folder
+ReplicatedStorage/F10a @i = number:1
+ReplicatedStorage/F10a #tags = outer
+ReplicatedStorage/F10a/Kid BoolValue
+ReplicatedStorage/F10a/Kid .Value = true
+ReplicatedStorage/F10b Folder
+ReplicatedStorage/F10b @o = number:2
+ReplicatedStorage/F10b #tags = inner
+ReplicatedStorage/F10b/Kid BoolValue
+ReplicatedStorage/F10b/Kid .Value = true
+ReplicatedStorage/F10c Configuration
+ReplicatedStorage/F10c @o = number:2
+ReplicatedStorage/F10c #tags = inner
+ReplicatedStorage/F10c/Kid BoolValue
+ReplicatedStorage/F10c/Kid .Value = true
+ReplicatedStorage/F11 Folder
+ReplicatedStorage/F11 @p = number:1
+ReplicatedStorage/F11 #tags = outer
+ReplicatedStorage/F11/m ModuleScript
+ReplicatedStorage/F11/m .Source = "return 'm'"
+ReplicatedStorage/F11b Folder
+ReplicatedStorage/F11b @p = number:1
+ReplicatedStorage/F11b #tags = pkg
+ReplicatedStorage/F11b/m ModuleScript
+ReplicatedStorage/F11b/m .Source = "return 'm'"
+ReplicatedStorage/F12 Script
+ReplicatedStorage/F12 .Disabled = false
+ReplicatedStorage/F12 .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/F12 .Source = "print('a2')"
+ReplicatedStorage/F12 @m = number:1
+ReplicatedStorage/F12 #tags = n
+ReplicatedStorage/F13 Script
+ReplicatedStorage/F13 .Disabled = false
+ReplicatedStorage/F13 .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/F13 .Source = "print('a3')"
+ReplicatedStorage/F13 @p = number:1
+ReplicatedStorage/F13b Script
+ReplicatedStorage/F13b .Disabled = false
+ReplicatedStorage/F13b .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/F13b .Source = "print('a3')"
+ReplicatedStorage/F13b @n = number:2
+ReplicatedStorage/F14 ModuleScript
+ReplicatedStorage/F14 .Source = "return 1"
+ReplicatedStorage/F15 Folder
+ReplicatedStorage/F15/x StringValue
+ReplicatedStorage/F15/x .Value = "from file"
+ReplicatedStorage/F15/x#2 StringValue
+ReplicatedStorage/F15/x#2 .Value = "from node"
+ReplicatedStorage/F16 Folder
+ReplicatedStorage/F16/Inner BoolValue
+ReplicatedStorage/F16/Inner .Value = true
+ReplicatedStorage/F16/Inner @deep = number:1
+ReplicatedStorage/F16/Inner/Deeper IntValue
+ReplicatedStorage/F16/Inner/Deeper .Value = 4
+ReplicatedStorage/F17 Folder
+ReplicatedStorage/F17 @m = number:1
+ReplicatedStorage/F17 #tags = s
+ReplicatedStorage/F17/x StringValue
+ReplicatedStorage/F17/x .Value = "x"
+ReplicatedStorage/F18 ModuleScript
+ReplicatedStorage/F18 .Source = "return 2"
+ReplicatedStorage/F1b Script
+ReplicatedStorage/F1b .Disabled = false
+ReplicatedStorage/F1b .RunContext = Enum.RunContext.Server
+ReplicatedStorage/F1b .Source = "print('a')"
+ReplicatedStorage/F1b @m = number:1
+ReplicatedStorage/F2 Script
+ReplicatedStorage/F2 .Disabled = false
+ReplicatedStorage/F2 .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/F2 .Source = "print('d1')"
+ReplicatedStorage/F2 @m = number:1
+ReplicatedStorage/F2/k ModuleScript
+ReplicatedStorage/F2/k .Source = "return 'k'"
+ReplicatedStorage/F20 TextLabel
+ReplicatedStorage/F20 .FontFace = Font("rbxasset://fonts/families/GothamSSm.json",Enum.FontWeight.Bold,Enum.FontStyle.Italic)
+ReplicatedStorage/F20 .Size = UDim2(0,0,0,0)
+ReplicatedStorage/F20 .TextSize = 20
+ReplicatedStorage/F2b Script
+ReplicatedStorage/F2b .Disabled = true
+ReplicatedStorage/F2b .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/F2b .Source = "print('d1')"
+ReplicatedStorage/F2b @n = number:2
+ReplicatedStorage/F2b/k ModuleScript
+ReplicatedStorage/F2b/k .Source = "return 'k'"
+ReplicatedStorage/F3 Configuration
+ReplicatedStorage/F3 @n = number:2
+ReplicatedStorage/F3 #tags = cfg
+ReplicatedStorage/F3/x StringValue
+ReplicatedStorage/F3/x .Value = "x"
+ReplicatedStorage/F4 Configuration
+ReplicatedStorage/F4 @n = number:2
+ReplicatedStorage/F4/.keep StringValue
+ReplicatedStorage/F4/.keep .Value = ""
+ReplicatedStorage/F4b Folder
+ReplicatedStorage/F4b #tags = folder
+ReplicatedStorage/F4b/.keep StringValue
+ReplicatedStorage/F4b/.keep .Value = ""
+ReplicatedStorage/F5 Part
+ReplicatedStorage/F5 .Anchored = true
+ReplicatedStorage/F5 .Size = Vector3(2,2,2)
+ReplicatedStorage/F5 .Transparency = 0.5
+ReplicatedStorage/F5 @n = number:2
+ReplicatedStorage/F5/C Folder
+ReplicatedStorage/F5b Part
+ReplicatedStorage/F5b .Anchored = true
+ReplicatedStorage/F5b .Size = Vector3(1,1,1)
+ReplicatedStorage/F5b .Transparency = 0.5
+ReplicatedStorage/F5b @m = number:1
+ReplicatedStorage/F5b/C Folder
+ReplicatedStorage/F6 ModuleScript
+ReplicatedStorage/F6 .Source = "return {\n	a = 1,\n}"
+ReplicatedStorage/F6 @k = number:1
+ReplicatedStorage/F7 StringValue
+ReplicatedStorage/F7 .Value = "over"
+ReplicatedStorage/F8 LocalizationTable
+ReplicatedStorage/F8 .SourceLocaleId = "fr"
+ReplicatedStorage/F9 Part
+ReplicatedStorage/F9 .Anchored = true
+ReplicatedStorage/F9 .Size = Vector3(4,1.2000000476837158,2)
+ReplicatedStorage/F9 .Transparency = 0.25
+ReplicatedStorage/F9 @n = number:3
+ServerScriptService ServerScriptService
+ServerScriptService/s Script
+ServerScriptService/s .Disabled = false
+ServerScriptService/s .RunContext = Enum.RunContext.Legacy
+ServerScriptService/s .Source = "print('s')"
+StarterPlayer StarterPlayer
+StarterPlayer/StarterPlayerScripts StarterPlayerScripts
+StarterPlayer/StarterPlayerScripts #tags = sps
+StarterPlayer/StarterPlayerScripts/s Script
+StarterPlayer/StarterPlayerScripts/s .Disabled = false
+StarterPlayer/StarterPlayerScripts/s .RunContext = Enum.RunContext.Legacy
+StarterPlayer/StarterPlayerScripts/s .Source = "print('s')"

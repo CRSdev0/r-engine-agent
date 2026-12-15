@@ -1,0 +1,253 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"AttrPlain": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"s": "x",
+					"n": 1.5,
+					"i": 3,
+					"b": true,
+					"neg0": 0,
+					"big": 1e+300,
+					"empty": ""
+				}
+			},
+			"AttrExplicit": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"v3": {
+						"Vector3": [
+							1,
+							2,
+							3
+						]
+					},
+					"v2": {
+						"Vector2": [
+							1,
+							2
+						]
+					},
+					"c3": {
+						"Color3": [
+							1,
+							0,
+							0.5
+						]
+					},
+					"ud": {
+						"UDim": [
+							0.5,
+							10
+						]
+					},
+					"ud2": {
+						"UDim2": [
+							[
+								0,
+								1
+							],
+							[
+								0.5,
+								2
+							]
+						]
+					},
+					"bc": {
+						"BrickColor": 21
+					},
+					"nr": {
+						"NumberRange": [
+							1,
+							2
+						]
+					},
+					"ns": {
+						"NumberSequence": {
+							"keypoints": [
+								{
+									"time": 0,
+									"value": 1,
+									"envelope": 0
+								},
+								{
+									"time": 1,
+									"value": 0,
+									"envelope": 0
+								}
+							]
+						}
+					},
+					"cs": {
+						"ColorSequence": {
+							"keypoints": [
+								{
+									"time": 0,
+									"color": [
+										1,
+										0,
+										0
+									]
+								},
+								{
+									"time": 1,
+									"color": [
+										0,
+										1,
+										0
+									]
+								}
+							]
+						}
+					},
+					"rect": {
+						"Rect": [
+							[
+								0,
+								0
+							],
+							[
+								1,
+								1
+							]
+						]
+					},
+					"cf": {
+						"CFrame": {
+							"position": [
+								1,
+								2,
+								3
+							],
+							"orientation": [
+								[
+									0,
+									-1,
+									0
+								],
+								[
+									1,
+									0,
+									0
+								],
+								[
+									0,
+									0,
+									1
+								]
+							]
+						}
+					},
+					"font": {
+						"Font": {
+							"family": "rbxasset://fonts/families/GothamSSm.json",
+							"weight": "Bold",
+							"style": "Italic"
+						}
+					},
+					"f64": {
+						"Float64": 0.1
+					},
+					"str": {
+						"String": "y"
+					},
+					"bool": {
+						"Bool": false
+					}
+				}
+			},
+			"AttrF32": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"f32": {
+						"Float32": 0.1
+					}
+				}
+			},
+			"AttrI32": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"i32": {
+						"Int32": 5
+					}
+				}
+			},
+			"AttrEnum": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"e": {
+						"EnumItem": {
+							"type": "Material",
+							"value": 288
+						}
+					}
+				}
+			},
+			"AttrRbx": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"RBXName": 1
+				}
+			},
+			"AttrSpace": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"has space": 1
+				}
+			},
+			"AttrEmptyName": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"": 1
+				}
+			},
+			"AttrLongName": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 1
+				}
+			},
+			"AttrDot": {
+				"$className": "Folder",
+				"$properties": {},
+				"$attributes": {
+					"a.b": 1
+				}
+			},
+			"AttrsAndProp": {
+				"$className": "Folder",
+				"$properties": {
+					"Attributes": {
+						"Attributes": {
+							"p": {
+								"Float64": 1
+							}
+						}
+					}
+				},
+				"$attributes": {
+					"n": 2
+				}
+			},
+			"AttrPart": {
+				"$className": "Part",
+				"$properties": {},
+				"$attributes": {
+					"onPart": true
+				}
+			}
+		}
+	}
+}

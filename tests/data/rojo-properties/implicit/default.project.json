@@ -1,0 +1,428 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"PartI": {
+				"$className": "Part",
+				"$properties": {
+					"Anchored": true,
+					"Transparency": 0.1,
+					"Reflectance": 0.25,
+					"Size": [
+						1,
+						2,
+						3
+					],
+					"Color": [
+						1,
+						0,
+						0.5
+					],
+					"Material": "Neon",
+					"Shape": "Ball",
+					"CastShadow": false,
+					"CollisionGroup": "G",
+					"CFrame": [
+						1,
+						2,
+						3,
+						0,
+						-1,
+						0,
+						1,
+						0,
+						0,
+						0,
+						0,
+						1
+					],
+					"Locked": true,
+					"Massless": true
+				}
+			},
+			"PartC": {
+				"$className": "Part",
+				"$properties": {
+					"Color": [
+						2,
+						-1,
+						0.3
+					]
+				}
+			},
+			"PartCF": {
+				"$className": "Part",
+				"$properties": {
+					"CFrame": [
+						0,
+						0,
+						0,
+						2,
+						0,
+						0,
+						0,
+						2,
+						0,
+						0,
+						0,
+						2
+					]
+				}
+			},
+			"PartPos": {
+				"$className": "Part",
+				"$properties": {
+					"Position": [
+						5,
+						6,
+						7
+					]
+				}
+			},
+			"PartPosCF": {
+				"$className": "Part",
+				"$properties": {
+					"Position": [
+						5,
+						6,
+						7
+					],
+					"CFrame": [
+						1,
+						2,
+						3,
+						1,
+						0,
+						0,
+						0,
+						1,
+						0,
+						0,
+						0,
+						1
+					]
+				}
+			},
+			"PartLower": {
+				"$className": "Part",
+				"$properties": {
+					"size": [
+						4,
+						4,
+						4
+					]
+				}
+			},
+			"LabelI": {
+				"$className": "TextLabel",
+				"$properties": {
+					"Text": "hi",
+					"ZIndex": 3,
+					"LayoutOrder": -7,
+					"TextSize": 18.5,
+					"AnchorPoint": [
+						0.5,
+						0.25
+					],
+					"BackgroundColor3": [
+						0.1,
+						0.2,
+						0.3
+					],
+					"TextColor3": [
+						2,
+						-1,
+						0.5
+					],
+					"Font": "Arial",
+					"TextXAlignment": "Left",
+					"RichText": true,
+					"Visible": false,
+					"Rotation": 45,
+					"BackgroundTransparency": 1
+				}
+			},
+			"LabelFont": {
+				"$className": "TextLabel",
+				"$properties": {
+					"FontFace": {
+						"family": "rbxasset://fonts/families/GothamSSm.json",
+						"weight": "Bold",
+						"style": "Italic"
+					}
+				}
+			},
+			"LabelFontFace": {
+				"$className": "TextLabel",
+				"$properties": {
+					"Font": "Arial",
+					"FontFace": {
+						"family": "rbxasset://fonts/families/GothamSSm.json",
+						"weight": "Bold",
+						"style": "Italic"
+					}
+				}
+			},
+			"PartSizes": {
+				"$className": "Part",
+				"$properties": {
+					"Size": [
+						1,
+						2,
+						3
+					],
+					"size": [
+						4,
+						4,
+						4
+					]
+				}
+			},
+			"PartColors": {
+				"$className": "Part",
+				"$properties": {
+					"Color": [
+						1,
+						0,
+						0
+					],
+					"BrickColor": {
+						"BrickColor": 21
+					}
+				}
+			},
+			"NumI": {
+				"$className": "NumberValue",
+				"$properties": {
+					"Value": 0.1
+				}
+			},
+			"IntBig": {
+				"$className": "IntValue",
+				"$properties": {
+					"Value": 9007199254740992
+				}
+			},
+			"IntF": {
+				"$className": "IntValue",
+				"$properties": {
+					"Value": 2.9
+				}
+			},
+			"IntN": {
+				"$className": "IntValue",
+				"$properties": {
+					"Value": -2.9
+				}
+			},
+			"ZBig": {
+				"$className": "TextLabel",
+				"$properties": {
+					"ZIndex": 10000000000,
+					"LayoutOrder": -10000000000
+				}
+			},
+			"ZNaNish": {
+				"$className": "TextLabel",
+				"$properties": {
+					"ZIndex": 2.5
+				}
+			},
+			"StrI": {
+				"$className": "StringValue",
+				"$properties": {
+					"Value": "x\ny"
+				}
+			},
+			"BoolI": {
+				"$className": "BoolValue",
+				"$properties": {
+					"Value": true
+				}
+			},
+			"V3I": {
+				"$className": "Vector3Value",
+				"$properties": {
+					"Value": [
+						1,
+						2,
+						3
+					]
+				}
+			},
+			"C3I": {
+				"$className": "Color3Value",
+				"$properties": {
+					"Value": [
+						0.5,
+						0.25,
+						1
+					]
+				}
+			},
+			"CFI": {
+				"$className": "CFrameValue",
+				"$properties": {
+					"Value": [
+						1,
+						2,
+						3,
+						0,
+						-1,
+						0,
+						1,
+						0,
+						0,
+						0,
+						0,
+						1
+					]
+				}
+			},
+			"ImgI": {
+				"$className": "ImageLabel",
+				"$properties": {
+					"Image": "rbxassetid://123",
+					"ImageColor3": [
+						0,
+						1,
+						0
+					],
+					"ScaleType": "Slice"
+				}
+			},
+			"DecalI": {
+				"$className": "Decal",
+				"$properties": {
+					"Texture": "rbxassetid://5",
+					"Face": "Top"
+				}
+			},
+			"SoundI": {
+				"$className": "Sound",
+				"$properties": {
+					"SoundId": "rbxassetid://7",
+					"Volume": 0.75,
+					"Looped": true,
+					"PlaybackSpeed": 1.5
+				}
+			},
+			"TagsI": {
+				"$className": "Folder",
+				"$properties": {
+					"Tags": [
+						"b",
+						"a",
+						"b"
+					]
+				}
+			},
+			"TagsEmpty": {
+				"$className": "Folder",
+				"$properties": {
+					"Tags": []
+				}
+			},
+			"ModelI": {
+				"$className": "Model",
+				"$properties": {
+					"LevelOfDetail": "Disabled",
+					"ModelStreamingMode": "Atomic"
+				}
+			},
+			"ScriptI": {
+				"$className": "Script",
+				"$properties": {
+					"Disabled": true,
+					"RunContext": "Server"
+				}
+			},
+			"Empty": {
+				"$className": "Folder",
+				"$properties": {}
+			}
+		},
+		"Workspace": {
+			"$properties": {
+				"Gravity": 100,
+				"SignalBehavior": "Deferred",
+				"FallenPartsDestroyHeight": -100,
+				"StreamingEnabled": true
+			},
+			"Terrain": {
+				"$properties": {
+					"WaterColor": [
+						0,
+						0,
+						1
+					],
+					"WaterTransparency": 0.5
+				}
+			}
+		},
+		"Players": {
+			"$properties": {
+				"CharacterAutoLoads": false,
+				"MaxPlayers": 10,
+				"RespawnTime": 3
+			}
+		},
+		"Lighting": {
+			"$properties": {
+				"ClockTime": 14.5,
+				"Ambient": [
+					0.2,
+					0.2,
+					0.2
+				],
+				"Brightness": 3,
+				"GlobalShadows": false,
+				"Technology": "Future"
+			}
+		},
+		"StarterPlayer": {
+			"$properties": {
+				"CameraMaxZoomDistance": 50,
+				"CharacterWalkSpeed": 20,
+				"DevComputerMovementMode": "KeyboardMouse"
+			},
+			"StarterPlayerScripts": {
+				"$properties": {
+					"Tags": [
+						"sps"
+					]
+				}
+			}
+		},
+		"SoundService": {
+			"$properties": {
+				"RespectFilteringEnabled": true,
+				"AmbientReverb": "Cave"
+			}
+		},
+		"StarterGui": {
+			"$properties": {
+				"ResetPlayerGuiOnSpawn": false,
+				"ScreenOrientation": "Portrait"
+			}
+		},
+		"ServerScriptService": {
+			"$properties": {
+				"LoadStringEnabled": true
+			}
+		},
+		"TextChatService": {
+			"$properties": {
+				"ChatVersion": "TextChatService"
+			}
+		},
+		"ReplicatedFirst": {
+			"$properties": {
+				"Tags": [
+					"rf"
+				]
+			}
+		}
+	}
+}

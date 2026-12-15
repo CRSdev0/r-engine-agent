@@ -1,0 +1,201 @@
+# Topic: Luau's own stack limit for C functions, a larger one for the host
+#
+# What it does: keeps luaconf.h's LUAI_MAXCSTACK at Luau's 8,000 for every library function (table.unpack, string.byte,
+# utf8.codepoint, select, coroutine.resume and wrap, the unpack builtin), as a Roblox client has it, and adds
+# LUAI_MAXHOSTCSTACK with lua_hostcheckstack, which reserves up to that many slots for the host. luau0-src builds with
+# 8,000 and 1,000,000 (MAX_CSTACK_SIZE, MAX_HOST_CSTACK_SIZE) and hands both numbers on (Artifacts), so mlua-sys binds
+# the very ones the libraries were built with (patches/mlua-sys.patch). The pseudo-indices lie past the host's limit, so
+# no index into a stack the host filled reads as one. Before, mlua-sys built the VM with LUAI_MAXCSTACK at 1,000,000 for
+# everything, so `table.unpack(table.create(8000, 0))` returned 8,000 values where a client raises "too many results to
+# unpack".
+#
+# Why upstream lacks it: upstream has one limit. mlua needs more than 8,000 for itself: it keeps every value Rust holds
+# on one thread's stack, which the engine's queued threads and arguments fill well past 8,000.
+
+diff --git a/luau/VM/include/lua.h b/luau/VM/include/lua.h
+index 32cf71b..2a4eb3e 100644
+--- a/luau/VM/include/lua.h
++++ b/luau/VM/include/lua.h
+@@ -16,9 +16,9 @@
+ /*
+ ** pseudo-indices
+ */
+-#define LUA_REGISTRYINDEX (-LUAI_MAXCSTACK - 2000)
+-#define LUA_ENVIRONINDEX (-LUAI_MAXCSTACK - 2001)
+-#define LUA_GLOBALSINDEX (-LUAI_MAXCSTACK - 2002)
++#define LUA_REGISTRYINDEX (-LUAI_MAXHOSTCSTACK - 2000)
++#define LUA_ENVIRONINDEX (-LUAI_MAXHOSTCSTACK - 2001)
++#define LUA_GLOBALSINDEX (-LUAI_MAXHOSTCSTACK - 2002)
+ #define lua_upvalueindex(i) (LUA_GLOBALSINDEX - (i))
+ #define lua_ispseudo(i) ((i) <= LUA_REGISTRYINDEX)
+ 
+@@ -147,6 +147,7 @@ LUA_API void lua_remove(lua_State* L, int idx);
+ LUA_API void lua_insert(lua_State* L, int idx);
+ LUA_API void lua_replace(lua_State* L, int idx);
+ LUA_API int lua_checkstack(lua_State* L, int sz);
++LUA_API int lua_hostcheckstack(lua_State* L, int sz); // lua_checkstack up to LUAI_MAXHOSTCSTACK slots
+ LUA_API void lua_rawcheckstack(lua_State* L, int sz); // allows for unlimited stack frames
+ 
+ LUA_API void lua_xmove(lua_State* from, lua_State* to, int n);
+diff --git a/luau/VM/include/luaconf.h b/luau/VM/include/luaconf.h
+index 6265773..8145cf7 100644
+--- a/luau/VM/include/luaconf.h
++++ b/luau/VM/include/luaconf.h
+@@ -81,6 +81,12 @@
+ #define LUAI_MAXCSTACK 8000
+ #endif
+ 
++// LUAI_MAXHOSTCSTACK limits the stack slots the host can reserve with lua_hostcheckstack (a thread it keeps values in can
++// hold more than a C function may use); the pseudo-indices lie past it
++#ifndef LUAI_MAXHOSTCSTACK
++#define LUAI_MAXHOSTCSTACK LUAI_MAXCSTACK
++#endif
++
+ // LUAI_MAXCALLS limits the number of nested calls
+ #ifndef LUAI_MAXCALLS
+ #define LUAI_MAXCALLS 20000
+diff --git a/luau/VM/src/lapi.cpp b/luau/VM/src/lapi.cpp
+index f897b96..fba251e 100644
+--- a/luau/VM/src/lapi.cpp
++++ b/luau/VM/src/lapi.cpp
+@@ -177,12 +177,14 @@ void luaA_pushclass(lua_State* L, LuauClass* lco)
+     api_incr_top(L);
+ }
+ 
+-int lua_checkstack(lua_State* L, int size)
++static_assert(LUAI_MAXHOSTCSTACK >= LUAI_MAXCSTACK, "the host may reserve at least what a C function may use");
++
++static int checkstack(lua_State* L, int size, int limit)
+ {
+     api_check(L, size >= 0);
+ 
+     int res = 1;
+-    if (size > LUAI_MAXCSTACK || (L->top - L->base + size) > LUAI_MAXCSTACK)
++    if (size > limit || (L->top - L->base + size) > limit)
+         res = 0; // stack overflow
+     else if (size > 0)
+     {
+@@ -214,6 +216,16 @@ int lua_checkstack(lua_State* L, int size)
+     return res;
+ }
+ 
++int lua_checkstack(lua_State* L, int size)
++{
++    return checkstack(L, size, LUAI_MAXCSTACK);
++}
++
++int lua_hostcheckstack(lua_State* L, int size)
++{
++    return checkstack(L, size, LUAI_MAXHOSTCSTACK);
++}
++
+ void lua_rawcheckstack(lua_State* L, int size)
+ {
+     api_check(L, size >= 0);
+diff --git a/src/lib.rs b/src/lib.rs
+index 5a8ea0e..1f7ecef 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,6 +2,14 @@ use std::env;
+ use std::fs;
+ use std::path::{Path, PathBuf};
+ 
++/// Luau's own limit on the stack slots a C function can use (luaconf.h's LUAI_MAXCSTACK), the default: what a script's
++/// calls reach, as in Roblox (`table.unpack`, `string.byte`, `coroutine.resume` past it raise their errors).
++pub const MAX_CSTACK_SIZE: usize = 8000;
++
++/// The stack slots the host can reserve with `lua_hostcheckstack` (LUAI_MAXHOSTCSTACK), the default: mlua keeps every value
++/// Rust holds on one thread's stack. The pseudo-indices (`LUA_REGISTRYINDEX` and those after it) lie past it.
++pub const MAX_HOST_CSTACK_SIZE: usize = 1_000_000;
++
+ /// Represents the configuration for building Luau artifacts.
+ pub struct Build {
+     out_dir: Option<PathBuf>,
+@@ -9,6 +17,8 @@ pub struct Build {
+     host: Option<String>,
+     // Max number of Lua stack slots that a C function can use
+     max_cstack_size: usize,
++    // Max number of Lua stack slots that the host can reserve (at least max_cstack_size)
++    max_host_cstack_size: usize,
+     // Use longjmp instead of C++ exceptions
+     use_longjmp: bool,
+     // Enable code generator (jit)
+@@ -22,6 +32,8 @@ pub struct Artifacts {
+     lib_dir: PathBuf,
+     libs: Vec<String>,
+     cpp_stdlib: Option<String>,
++    max_cstack_size: usize,
++    max_host_cstack_size: usize,
+ }
+ 
+ impl Default for Build {
+@@ -30,7 +42,8 @@ impl Default for Build {
+             out_dir: env::var_os("OUT_DIR").map(PathBuf::from),
+             target: env::var("TARGET").ok(),
+             host: env::var("HOST").ok(),
+-            max_cstack_size: 1000000,
++            max_cstack_size: MAX_CSTACK_SIZE,
++            max_host_cstack_size: MAX_HOST_CSTACK_SIZE,
+             use_longjmp: false,
+             enable_codegen: false,
+             vector_size: 3,
+@@ -70,12 +83,21 @@ impl Build {
+ 
+     /// Sets the maximum number of Lua stack slots that a C function can use.
+     ///
+-    /// Default is 1,000,000.
++    /// Default is [`MAX_CSTACK_SIZE`] (8,000, Luau's own).
+     pub fn set_max_cstack_size(&mut self, size: usize) -> &mut Build {
+         self.max_cstack_size = size;
+         self
+     }
+ 
++    /// Sets the maximum number of Lua stack slots that the host can reserve with `lua_hostcheckstack` (raised to the
++    /// C functions' limit if below it). The pseudo-indices lie past it.
++    ///
++    /// Default is [`MAX_HOST_CSTACK_SIZE`] (1,000,000).
++    pub fn set_max_host_cstack_size(&mut self, size: usize) -> &mut Build {
++        self.max_host_cstack_size = size;
++        self
++    }
++
+     /// Sets whether to use longjmp instead of C++ exceptions.
+     ///
+     /// Default is false.
+@@ -156,7 +178,9 @@ impl Build {
+         }
+ 
+         // Common defines
++        let max_host_cstack_size = self.max_host_cstack_size.max(self.max_cstack_size);
+         config.define("LUAI_MAXCSTACK", &*self.max_cstack_size.to_string());
++        config.define("LUAI_MAXHOSTCSTACK", &*max_host_cstack_size.to_string());
+         config.define("LUA_VECTOR_SIZE", &*self.vector_size.to_string());
+         config.define("LUA_API", "extern \"C\"");
+ 
+@@ -341,6 +365,8 @@ impl Build {
+                 require_lib_name.to_string(),
+             ],
+             cpp_stdlib: Self::get_cpp_link_stdlib(target, host),
++            max_cstack_size: self.max_cstack_size,
++            max_host_cstack_size,
+         };
+ 
+         if self.enable_codegen {
+@@ -392,6 +418,17 @@ impl Artifacts {
+         &self.libs
+     }
+ 
++    /// The stack slots a C function can use, as the libraries were built (LUAI_MAXCSTACK).
++    pub fn max_cstack_size(&self) -> usize {
++        self.max_cstack_size
++    }
++
++    /// The stack slots the host can reserve, as the libraries were built (LUAI_MAXHOSTCSTACK); the pseudo-indices start
++    /// 2,000 past it.
++    pub fn max_host_cstack_size(&self) -> usize {
++        self.max_host_cstack_size
++    }
++
+     pub fn print_cargo_metadata(&self) {
+         println!("cargo:rustc-link-search=native={}", self.lib_dir.display());
+         for lib in &self.libs {

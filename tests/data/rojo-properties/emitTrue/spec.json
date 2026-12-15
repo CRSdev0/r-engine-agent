@@ -1,0 +1,38 @@
+{
+	"tops": [
+		"ReplicatedStorage"
+	],
+	"all": [
+		"Disabled",
+		"RunContext"
+	],
+	"at": {
+		"ReplicatedStorage/S": [
+			"RunContext"
+		],
+		"ReplicatedStorage/SL": [
+			"RunContext"
+		],
+		"ReplicatedStorage/C": [
+			"RunContext"
+		],
+		"ReplicatedStorage/CL": [
+			"RunContext"
+		],
+		"ReplicatedStorage/CN": [
+			"RunContext"
+		],
+		"ReplicatedStorage/LS": [
+			"RunContext"
+		],
+		"ReplicatedStorage/I": [
+			"RunContext"
+		],
+		"ReplicatedStorage/J": [
+			"RunContext"
+		],
+		"ReplicatedStorage/SD": [
+			"Disabled"
+		]
+	}
+}

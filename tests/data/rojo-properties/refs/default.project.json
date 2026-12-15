@@ -1,0 +1,186 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"R1T": {
+				"$className": "Part",
+				"$id": "node1"
+			},
+			"R1H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "node1"
+				}
+			},
+			"R2T": {
+				"$className": "Part",
+				"$attributes": {
+					"Rojo_Id": "attr1"
+				}
+			},
+			"R2H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "attr1"
+				}
+			},
+			"R3": {
+				"$className": "Model",
+				"$attributes": {
+					"Rojo_Target_PrimaryPart": "pp"
+				},
+				"P": {
+					"$className": "Part",
+					"$id": "pp"
+				}
+			},
+			"R4": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "nope"
+				}
+			},
+			"R5": {
+				"$className": "Folder",
+				"$attributes": {
+					"Rojo_Target_Nope": "node1"
+				}
+			},
+			"R6": {
+				"$className": "Folder",
+				"$attributes": {
+					"Rojo_Target_Name": "node1"
+				}
+			},
+			"R7": {
+				"$path": "src/t.txt"
+			},
+			"R7H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "meta1"
+				}
+			},
+			"R19": {
+				"$path": "r.rbxm"
+			},
+			"R19H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "rbxm1"
+				}
+			},
+			"R20": {
+				"$path": "k.model.json"
+			},
+			"R20H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "kid1"
+				}
+			},
+			"R21H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "root1"
+				}
+			},
+			"R8": {
+				"$path": "j.model.json"
+			},
+			"R9a": {
+				"$className": "Part",
+				"$id": "dup"
+			},
+			"R9b": {
+				"$className": "Part",
+				"$id": "dup"
+			},
+			"R9H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "dup"
+				}
+			},
+			"R10": {
+				"$className": "Part",
+				"$id": "both",
+				"$attributes": {
+					"Rojo_Id": "other"
+				}
+			},
+			"R10H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "both"
+				}
+			},
+			"R10G": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "other"
+				}
+			},
+			"R11": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": 5
+				}
+			},
+			"R12": {
+				"$path": "sub.project.json"
+			},
+			"R12H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "inner1"
+				}
+			},
+			"R13H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "ws"
+				}
+			},
+			"R15": {
+				"$className": "Weld",
+				"$attributes": {
+					"Rojo_Target_Part0": "node1",
+					"Rojo_Target_Part1": "attr1"
+				}
+			},
+			"R16": {
+				"$path": "dir"
+			},
+			"R16H": {
+				"$className": "ObjectValue",
+				"$attributes": {
+					"Rojo_Target_Value": "dir1"
+				}
+			},
+			"R17": {
+				"$className": "ObjectValue",
+				"$properties": {
+					"Attributes": {
+						"Attributes": {
+							"Rojo_Target_Value": {
+								"String": "node1"
+							}
+						}
+					}
+				}
+			},
+			"R18": {
+				"$className": "Highlight",
+				"$attributes": {
+					"Rojo_Target_Adornee": "node1",
+					"keep": 1
+				}
+			}
+		},
+		"Workspace": {
+			"$id": "ws"
+		}
+	}
+}

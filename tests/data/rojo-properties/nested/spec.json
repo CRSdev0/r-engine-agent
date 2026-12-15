@@ -1,0 +1,58 @@
+{
+	"tops": [
+		"ReplicatedStorage"
+	],
+	"all": [
+		"Anchored",
+		"Disabled",
+		"FontFace",
+		"RunContext",
+		"Size",
+		"Source",
+		"SourceLocaleId",
+		"Transparency",
+		"Value"
+	],
+	"at": {
+		"ReplicatedStorage/Nest/F1": [
+			"RunContext"
+		],
+		"ReplicatedStorage/Nest/F1b": [
+			"Disabled"
+		],
+		"ReplicatedStorage/Nest/F2": [
+			"Disabled"
+		],
+		"ReplicatedStorage/Nest/F5": [
+			"Size",
+			"Transparency"
+		],
+		"ReplicatedStorage/Nest/F5b": [
+			"Transparency"
+		],
+		"ReplicatedStorage/Nest/F7": [
+			"Value"
+		],
+		"ReplicatedStorage/Nest/F8": [
+			"SourceLocaleId"
+		],
+		"ReplicatedStorage/Nest/F9": [
+			"Transparency"
+		],
+		"ReplicatedStorage/Nest/F15/x": [
+			"Value"
+		],
+		"ReplicatedStorage/Nest/F16/Inner": [
+			"Value"
+		],
+		"ReplicatedStorage/Nest/F16/Inner/Deeper": [
+			"Value"
+		],
+		"ReplicatedStorage/Nest/F18": [
+			"Source"
+		],
+		"ReplicatedStorage/Nest/F20": [
+			"TextSize"
+		]
+	}
+}

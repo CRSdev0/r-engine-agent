@@ -1,0 +1,36 @@
+[package]
+name = "r-engine-profile-view"
+version = "0.29.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+license = "GPL-2.0-or-later"
+repository = "https://github.com/Anime-Vanguards/r-engine"
+description = "r-engine's profile viewer: a keyboard-driven terminal UI over profile directories, and the same screens rendered headless to PNG, SVG or text"
+
+[lib]
+name = "r_engine_profile_view"
+path = "src/lib.rs"
+
+# `r-engine profile view|render` runs this binary (src/main.rs); `cargo build --release` in the workspace builds it beside r-engine.
+# src/main.rs is a thin wrapper over lib.rs with no unit tests, so skip compiling an empty binary test harness.
+[[bin]]
+name = "r-engine-profile-view"
+path = "src/main.rs"
+test = false
+
+# Compatible versions, as the engine's (its Cargo.toml says why): a host (r-interface) can take newer releases
+[dependencies]
+# The terminal UI: its cell buffer, layout and styles, its widgets (panels, tabs, tables, charts, gauges,
+# sparklines) and its terminal through crossterm (Windows consoles, Unix terminals). The buffer the widgets draw is
+# what the terminal shows and what `render` rasterizes. Without its default features: no calendar, macros or layout
+# cache (MIT)
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
+# Glyphs rasterized for PNG screenshots from the bundled JetBrains Mono (fonts/, SIL OFL 1.1); pure Rust, no system
+# fonts, so a screenshot is the same on every machine (MIT OR Apache-2.0 OR Zlib)
+fontdue = "0.9.4"
+# The rest are versions the engine already builds
+png = "0.18.1"
+rustc-hash = "2.1.3"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.145", features = ["float_roundtrip"] }

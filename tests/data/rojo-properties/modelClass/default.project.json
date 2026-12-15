@@ -1,0 +1,20 @@
+{
+	"name": "Model",
+	"tree": {
+		"$className": "Configuration",
+		"$properties": {
+			"Tags": [
+				"root"
+			]
+		},
+		"$attributes": {
+			"r": 1
+		},
+		"Kid": {
+			"$className": "NumberValue",
+			"$properties": {
+				"Value": 5
+			}
+		}
+	}
+}

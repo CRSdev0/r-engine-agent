@@ -1,0 +1,130 @@
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/Nest Folder
+ReplicatedStorage/Nest @outer = number:1
+ReplicatedStorage/Nest #tags = nest
+ReplicatedStorage/Nest/F1 Script
+ReplicatedStorage/Nest/F1 .Disabled = true
+ReplicatedStorage/Nest/F1 .RunContext = Enum.RunContext.Client
+ReplicatedStorage/Nest/F1 .Source = "print('a')"
+ReplicatedStorage/Nest/F1 @n = number:2
+ReplicatedStorage/Nest/F10a Folder
+ReplicatedStorage/Nest/F10a @i = number:1
+ReplicatedStorage/Nest/F10a #tags = outer
+ReplicatedStorage/Nest/F10a/Kid BoolValue
+ReplicatedStorage/Nest/F10a/Kid .Value = true
+ReplicatedStorage/Nest/F10b Folder
+ReplicatedStorage/Nest/F10b @o = number:2
+ReplicatedStorage/Nest/F10b #tags = inner
+ReplicatedStorage/Nest/F10b/Kid BoolValue
+ReplicatedStorage/Nest/F10b/Kid .Value = true
+ReplicatedStorage/Nest/F10c Configuration
+ReplicatedStorage/Nest/F10c @o = number:2
+ReplicatedStorage/Nest/F10c #tags = inner
+ReplicatedStorage/Nest/F10c/Kid BoolValue
+ReplicatedStorage/Nest/F10c/Kid .Value = true
+ReplicatedStorage/Nest/F11 Folder
+ReplicatedStorage/Nest/F11 @p = number:1
+ReplicatedStorage/Nest/F11 #tags = outer
+ReplicatedStorage/Nest/F11/m ModuleScript
+ReplicatedStorage/Nest/F11/m .Source = "return 'm'"
+ReplicatedStorage/Nest/F11b Folder
+ReplicatedStorage/Nest/F11b @p = number:1
+ReplicatedStorage/Nest/F11b #tags = pkg
+ReplicatedStorage/Nest/F11b/m ModuleScript
+ReplicatedStorage/Nest/F11b/m .Source = "return 'm'"
+ReplicatedStorage/Nest/F12 Script
+ReplicatedStorage/Nest/F12 .Disabled = false
+ReplicatedStorage/Nest/F12 .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/Nest/F12 .Source = "print('a2')"
+ReplicatedStorage/Nest/F12 @m = number:1
+ReplicatedStorage/Nest/F12 #tags = n
+ReplicatedStorage/Nest/F13 Script
+ReplicatedStorage/Nest/F13 .Disabled = false
+ReplicatedStorage/Nest/F13 .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/Nest/F13 .Source = "print('a3')"
+ReplicatedStorage/Nest/F13 @p = number:1
+ReplicatedStorage/Nest/F13b Script
+ReplicatedStorage/Nest/F13b .Disabled = false
+ReplicatedStorage/Nest/F13b .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/Nest/F13b .Source = "print('a3')"
+ReplicatedStorage/Nest/F13b @n = number:2
+ReplicatedStorage/Nest/F14 ModuleScript
+ReplicatedStorage/Nest/F14 .Source = "return 1"
+ReplicatedStorage/Nest/F15 Folder
+ReplicatedStorage/Nest/F15/x StringValue
+ReplicatedStorage/Nest/F15/x .Value = "from file"
+ReplicatedStorage/Nest/F15/x#2 StringValue
+ReplicatedStorage/Nest/F15/x#2 .Value = "from node"
+ReplicatedStorage/Nest/F16 Folder
+ReplicatedStorage/Nest/F16/Inner BoolValue
+ReplicatedStorage/Nest/F16/Inner .Value = true
+ReplicatedStorage/Nest/F16/Inner @deep = number:1
+ReplicatedStorage/Nest/F16/Inner/Deeper IntValue
+ReplicatedStorage/Nest/F16/Inner/Deeper .Value = 4
+ReplicatedStorage/Nest/F17 Folder
+ReplicatedStorage/Nest/F17 @m = number:1
+ReplicatedStorage/Nest/F17 #tags = s
+ReplicatedStorage/Nest/F17/x StringValue
+ReplicatedStorage/Nest/F17/x .Value = "x"
+ReplicatedStorage/Nest/F18 ModuleScript
+ReplicatedStorage/Nest/F18 .Source = "return 2"
+ReplicatedStorage/Nest/F1b Script
+ReplicatedStorage/Nest/F1b .Disabled = false
+ReplicatedStorage/Nest/F1b .RunContext = Enum.RunContext.Server
+ReplicatedStorage/Nest/F1b .Source = "print('a')"
+ReplicatedStorage/Nest/F1b @m = number:1
+ReplicatedStorage/Nest/F2 Script
+ReplicatedStorage/Nest/F2 .Disabled = false
+ReplicatedStorage/Nest/F2 .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/Nest/F2 .Source = "print('d1')"
+ReplicatedStorage/Nest/F2 @m = number:1
+ReplicatedStorage/Nest/F2/k ModuleScript
+ReplicatedStorage/Nest/F2/k .Source = "return 'k'"
+ReplicatedStorage/Nest/F20 TextLabel
+ReplicatedStorage/Nest/F20 .FontFace = Font("rbxasset://fonts/families/GothamSSm.json",Enum.FontWeight.Bold,Enum.FontStyle.Italic)
+ReplicatedStorage/Nest/F20 .Size = UDim2(0,0,0,0)
+ReplicatedStorage/Nest/F20 .TextSize = 20
+ReplicatedStorage/Nest/F2b Script
+ReplicatedStorage/Nest/F2b .Disabled = true
+ReplicatedStorage/Nest/F2b .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/Nest/F2b .Source = "print('d1')"
+ReplicatedStorage/Nest/F2b @n = number:2
+ReplicatedStorage/Nest/F2b/k ModuleScript
+ReplicatedStorage/Nest/F2b/k .Source = "return 'k'"
+ReplicatedStorage/Nest/F3 Configuration
+ReplicatedStorage/Nest/F3 @n = number:2
+ReplicatedStorage/Nest/F3 #tags = cfg
+ReplicatedStorage/Nest/F3/x StringValue
+ReplicatedStorage/Nest/F3/x .Value = "x"
+ReplicatedStorage/Nest/F4 Configuration
+ReplicatedStorage/Nest/F4 @n = number:2
+ReplicatedStorage/Nest/F4/.keep StringValue
+ReplicatedStorage/Nest/F4/.keep .Value = ""
+ReplicatedStorage/Nest/F4b Folder
+ReplicatedStorage/Nest/F4b #tags = folder
+ReplicatedStorage/Nest/F4b/.keep StringValue
+ReplicatedStorage/Nest/F4b/.keep .Value = ""
+ReplicatedStorage/Nest/F5 Part
+ReplicatedStorage/Nest/F5 .Anchored = true
+ReplicatedStorage/Nest/F5 .Size = Vector3(2,2,2)
+ReplicatedStorage/Nest/F5 .Transparency = 0.5
+ReplicatedStorage/Nest/F5 @n = number:2
+ReplicatedStorage/Nest/F5/C Folder
+ReplicatedStorage/Nest/F5b Part
+ReplicatedStorage/Nest/F5b .Anchored = true
+ReplicatedStorage/Nest/F5b .Size = Vector3(1,1,1)
+ReplicatedStorage/Nest/F5b .Transparency = 0.5
+ReplicatedStorage/Nest/F5b @m = number:1
+ReplicatedStorage/Nest/F5b/C Folder
+ReplicatedStorage/Nest/F6 ModuleScript
+ReplicatedStorage/Nest/F6 .Source = "return {\n	a = 1,\n}"
+ReplicatedStorage/Nest/F6 @k = number:1
+ReplicatedStorage/Nest/F7 StringValue
+ReplicatedStorage/Nest/F7 .Value = "over"
+ReplicatedStorage/Nest/F8 LocalizationTable
+ReplicatedStorage/Nest/F8 .SourceLocaleId = "fr"
+ReplicatedStorage/Nest/F9 Part
+ReplicatedStorage/Nest/F9 .Anchored = true
+ReplicatedStorage/Nest/F9 .Size = Vector3(4,1.2000000476837158,2)
+ReplicatedStorage/Nest/F9 .Transparency = 0.25
+ReplicatedStorage/Nest/F9 @n = number:3

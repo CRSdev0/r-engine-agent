@@ -1,0 +1,205 @@
+# Topic: a split loopback pair's VMs hand out their keys' ids per VM
+#
+# What it does: with lua_ownhashids(1) on a thread (r-engine's loopback pairs at R_ENGINE_LOOPBACK_CLIENT_LATENCY=2), an object that
+# becomes a table key gets its id (04's identity hash) from its own VM's counter when the key is set (luaH_newkey, luaH_setp), and a
+# lookup of an object no key holds gives it none. 04 hands ids out from one counter a thread at any hash, so two VMs on one thread
+# interleave theirs, and the server of a pair stepping on a thread of its own (R_ENGINE_LOOPBACK_THREADS=1) got other ids, and other
+# `pairs` orders, than the same pair on one thread. Off (the default), ids come as in 04.
+#
+# Why upstream lacks it: upstream hashes by address, and runs no two VMs of one session.
+
+diff --git a/luau/VM/include/lua.h b/luau/VM/include/lua.h
+index b6047cec1..5167ea9fc 100644
+--- a/luau/VM/include/lua.h
++++ b/luau/VM/include/lua.h
+@@ -794,6 +794,8 @@ LUA_API void lua_closelightudkeys(void);
+ LUA_API unsigned int lua_lightudfallbacks(void);
+ // Tests: `hook` is told each key that hashes into that shared slot
+ LUA_API void lua_setlightudfallbackhook(void (*hook)(const void* key));
++// This thread's VMs hand out a table key's id per VM, when the key is set, from now on (r-engine's split loopback pairs: ltable.cpp)
++LUA_API void lua_ownhashids(int on);
+ LUA_API size_t lua_totalbytes(lua_State* L, int category);
+ 
+ // measure the allocation rate in bytes/sec
+diff --git a/luau/VM/src/lstate.cpp b/luau/VM/src/lstate.cpp
+index a718979fd..621579dd0 100644
+--- a/luau/VM/src/lstate.cpp
++++ b/luau/VM/src/lstate.cpp
+@@ -92,6 +92,7 @@ static void f_luaopen(lua_State* L, void* ud)
+ static void close_state(lua_State* L)
+ {
+     global_State* g = L->global;
++    luaH_forgetvm(g); // (its own ids' counters: ltable.cpp)
+     luaF_close(L, L->stack); // close all upvalues for this thread
+     luaC_coldfree(L);        // pages are freed at once from here on
+     luaC_freeall(L);         // collect all objects
+diff --git a/luau/VM/src/ltable.cpp b/luau/VM/src/ltable.cpp
+index ed05d74aa..2a3e7b965 100644
+--- a/luau/VM/src/ltable.cpp
++++ b/luau/VM/src/ltable.cpp
+@@ -26,6 +26,7 @@
+ #include "ltable.h"
+ 
+ #include <stdlib.h>
++#include <vector>
+ #include "lobject.h"
+ #include "lstate.h"
+ #include "ldebug.h"
+@@ -210,6 +211,22 @@ struct HashIds
+         return id;
+     }
+ 
++    // o keyed by `id` (none yet: [`find`] gave 0)
++    void insert_with(const void* o, unsigned int id)
++    {
++        if ((count + 1) * 4 > capacity * 3)
++            grow();
++        if (!capacity)
++            return;
++        size_t mask = capacity - 1;
++        size_t idx = hashptr(o) & mask;
++        while (slots[idx].key)
++            idx = (idx + 1) & mask;
++        slots[idx].key = o;
++        slots[idx].id = id;
++        count++;
++    }
++
+     void erase(const void* o)
+     {
+         if (!capacity)
+@@ -250,12 +267,68 @@ void luaH_forgetid(const void* object)
+     hashids.erase(object);
+ }
+ 
++// A split loopback pair's VMs (r-engine at R_ENGINE_LOOPBACK_CLIENT_LATENCY=2, whose server may step on a thread of its own) hand out
++// ids per VM, when a key is set (luaH_newkey, luaH_setp): an object's id, and with it the order `pairs` visits a table keyed by
++// objects, depends on its own VM's keys alone, the same whether two VMs share this thread and its counter or each has a thread of
++// its own. A lookup of an object no key holds hands it none then (its slot is any: no key is there). The host turns it on for the
++// thread before it makes the pair's VMs (lua_ownhashids); off, ids come from the thread's counter at any hash, as before.
++static thread_local bool ownids = false;
++
++struct VmIds
++{
++    const void* g;
++    unsigned int next;
++    unsigned int nextlightud;
++};
++
++// (a VM's counters on this thread; dropped when it closes: luaH_forgetvm)
++static thread_local std::vector<VmIds> vmids;
++
++static VmIds& idsof(const void* g)
++{
++    for (VmIds& ids : vmids)
++        if (ids.g == g)
++            return ids;
++    vmids.push_back(VmIds{g, 1, 1});
++    return vmids.back();
++}
++
++void luaH_forgetvm(const void* g)
++{
++    for (size_t i = 0; i < vmids.size(); i++)
++        if (vmids[i].g == g)
++        {
++            vmids.erase(vmids.begin() + i);
++            return;
++        }
++}
++
++LUA_API void lua_ownhashids(int on)
++{
++    ownids = on != 0;
++}
++
++// An object about to be a key of a table of L's VM (own ids): its id now, from the VM's counter, unless it has one or hashes by
++// what it holds (an Instance by its serial: hashuserdata)
++static void giveid(lua_State* L, GCObject* o)
++{
++    if (o->gch.tt == LUA_TUSERDATA && gco2u(o)->tag == 73 && gco2u(o)->len >= 12)
++        return;
++    if (hashids.find(o) != 0)
++        return;
++    hashids.insert_with(o, idsof(L->global).next++);
++    o->gch.marked |= cast_byte(bitmask(HASHIDBIT));
++}
++
+ static LuaNode* hashgcobject(const LuaTable* t, GCObject* o)
+ {
+     static const bool byaddress = getenv("R_ENGINE_HASH_ADDRESS") != nullptr;
+     if (byaddress)
+         return hashpointer(t, o);
+ 
++    // (own ids: what the VM gave it when it became a key, 0 when no key holds it)
++    if (ownids)
++        return hashpow2(t, mixid(hashids.find(o) * 0x9e3779b1u));
+     bool inserted = false;
+     unsigned int id = hashids.find_or_insert(o, inserted);
+     if (inserted)
+@@ -371,6 +444,9 @@ static LUAU_NOINLINE LuaNode* hashlightudoutside(const LuaTable* t, const void*
+     if (h.byaddress)
+         return hashpointer(t, p);
+     unsigned int id = lightudids.find(p);
++    // (own ids: the VM gave it one when it became a key; none, and no key holds it: by address, as past LIGHTUD_IDS)
++    if (id == 0 && ownids)
++        return hashpointer(t, p);
+     if (id == 0)
+     {
+         if (lightudids.count >= LIGHTUD_IDS)
+@@ -488,6 +564,16 @@ static LuaNode* hashlightud(const LuaTable* t, const void* p)
+     return hashlightudoutside(t, p, h);
+ }
+ 
++// A light userdata about to be a key of a table of L's VM (own ids): one outside the module its id now, from the VM's counter (up to
++// LIGHTUD_IDS a thread: past that, by address)
++static void giveidlightud(lua_State* L, const void* p)
++{
++    const LightudHash& h = LUAU_LIKELY(lightudready.load(std::memory_order_acquire)) ? lightud : lightudinit();
++    if (h.byaddress || uintptr_t(p) - h.base < h.size || lightudids.find(p) != 0 || lightudids.count >= LIGHTUD_IDS)
++        return;
++    lightudids.insert_with(p, idsof(L->global).nextlightud++);
++}
++
+ static LuaNode* hashnum(const LuaTable* t, double n)
+ {
+     static_assert(sizeof(double) == sizeof(unsigned int) * 2, "expected a 8-byte double");
+@@ -1575,6 +1661,8 @@ TValue* luaH_newkey(lua_State* L, LuaTable* t, const TValue* key)
+     case LUA_TBOOLEAN:
+         return newkeytagged<LUA_TBOOLEAN, false>(L, t, key, bvalue(key), -1);
+     case LUA_TLIGHTUSERDATA:
++        if (ownids)
++            giveidlightud(L, pvalue(key));
+         return newkeytagged<LUA_TLIGHTUSERDATA, false>(L, t, key, pvalue(key), -1);
+     case LUA_TNUMBER:
+     {
+@@ -1598,6 +1686,8 @@ TValue* luaH_newkey(lua_State* L, LuaTable* t, const TValue* key)
+     case LUA_TSTRING:
+         return newkeytagged<LUA_TSTRING, false>(L, t, key, tsvalue(key), -1);
+     default:
++        if (ownids)
++            giveid(L, gcvalue(key));
+         return newkeytagged<LUA_TGCO, false>(L, t, key, gcvalue(key), -1);
+     }
+ }
+@@ -1646,6 +1736,8 @@ TValue* luaH_setp(lua_State* L, LuaTable* t, void* key, int tag)
+     {
+         TValue k;
+         setpvalue(&k, key, tag);
++        if (ownids)
++            giveidlightud(L, key);
+         return newkeytagged<LUA_TLIGHTUSERDATA, false>(L, t, &k, key, -1);
+     }
+ }
+diff --git a/luau/VM/src/ltable.h b/luau/VM/src/ltable.h
+index c2e149778..533617784 100644
+--- a/luau/VM/src/ltable.h
++++ b/luau/VM/src/ltable.h
+@@ -35,6 +35,7 @@ LUAI_FUNC void luaH_clear(LuaTable* tt);
+ LUAI_FUNC void luaH_setreadonly(lua_State* L, LuaTable* t, bool readonly);
+ LUAI_FUNC int luaH_getreadonly(LuaTable* t);
+ LUAI_FUNC void luaH_forgetid(const void* object);
++LUAI_FUNC void luaH_forgetvm(const void* g);
+ 
+ #define luaH_setslot(L, t, slot, key) (invalidateTMcache(t), (slot == luaO_nilobject ? luaH_newkey(L, t, key) : cast_to(TValue*, slot)))
+ 

@@ -1,0 +1,226 @@
+{
+	"name": "Nest",
+	"tree": {
+		"$className": "Folder",
+		"F1": {
+			"$path": "src/a.server.luau",
+			"$properties": {
+				"RunContext": "Client"
+			},
+			"$attributes": {
+				"n": 2
+			}
+		},
+		"F1b": {
+			"$path": "src/a.server.luau",
+			"$properties": {
+				"Disabled": false
+			}
+		},
+		"F2": {
+			"$path": "d1",
+			"$properties": {
+				"Disabled": false
+			}
+		},
+		"F2b": {
+			"$path": "d1",
+			"$attributes": {
+				"n": 2
+			}
+		},
+		"F3": {
+			"$path": "d2",
+			"$attributes": {
+				"n": 2
+			},
+			"$properties": {
+				"Tags": [
+					"cfg"
+				]
+			}
+		},
+		"F4": {
+			"$path": "d3",
+			"$className": "Configuration",
+			"$attributes": {
+				"n": 2
+			}
+		},
+		"F4b": {
+			"$path": "d3",
+			"$properties": {
+				"Tags": [
+					"folder"
+				]
+			}
+		},
+		"F5": {
+			"$path": "m.model.json",
+			"$properties": {
+				"Size": [
+					2,
+					2,
+					2
+				],
+				"Transparency": 0.5
+			},
+			"$attributes": {
+				"n": 2
+			}
+		},
+		"F5b": {
+			"$path": "m.model.json",
+			"$properties": {
+				"Transparency": 0.5
+			}
+		},
+		"F6": {
+			"$path": "j.json",
+			"$attributes": {
+				"k": 1
+			}
+		},
+		"F7": {
+			"$path": "t.txt",
+			"$properties": {
+				"Value": "over"
+			}
+		},
+		"F8": {
+			"$path": "l.csv",
+			"$properties": {
+				"SourceLocaleId": "fr"
+			}
+		},
+		"F9": {
+			"$path": "x.rbxm",
+			"$properties": {
+				"Transparency": 0.25
+			},
+			"$attributes": {
+				"n": 3
+			}
+		},
+		"F10a": {
+			"$path": "sub.project.json",
+			"$properties": {
+				"Tags": [
+					"outer"
+				]
+			}
+		},
+		"F10b": {
+			"$path": "sub.project.json",
+			"$attributes": {
+				"o": 2
+			}
+		},
+		"F10c": {
+			"$path": "sub.project.json",
+			"$className": "Configuration",
+			"$attributes": {
+				"o": 2
+			}
+		},
+		"F11": {
+			"$path": "pkg",
+			"$properties": {
+				"Tags": [
+					"outer"
+				]
+			}
+		},
+		"F11b": {
+			"$path": "pkg"
+		},
+		"F12": {
+			"$path": "src/a2.server.luau",
+			"$properties": {
+				"Tags": [
+					"n"
+				]
+			}
+		},
+		"F13": {
+			"$path": "src/a3.server.luau",
+			"$properties": {
+				"Attributes": {
+					"Attributes": {
+						"p": {
+							"Float64": 1
+						}
+					}
+				}
+			}
+		},
+		"F13b": {
+			"$path": "src/a3.server.luau",
+			"$properties": {
+				"Attributes": {
+					"Attributes": {
+						"p": {
+							"Float64": 1
+						}
+					}
+				}
+			},
+			"$attributes": {
+				"n": 2
+			}
+		},
+		"F14": {
+			"$path": "src/plain.luau",
+			"$properties": {
+				"Name": "Renamed"
+			}
+		},
+		"F15": {
+			"$path": "d4",
+			"x": {
+				"$className": "StringValue",
+				"$properties": {
+					"Value": "from node"
+				}
+			}
+		},
+		"F16": {
+			"$className": "Folder",
+			"Inner": {
+				"$className": "BoolValue",
+				"$properties": {
+					"Value": true
+				},
+				"$attributes": {
+					"deep": 1
+				},
+				"Deeper": {
+					"$className": "IntValue",
+					"$properties": {
+						"Value": 4
+					}
+				}
+			}
+		},
+		"F17": {
+			"$path": "sibs",
+			"$properties": {
+				"Tags": [
+					"s"
+				]
+			}
+		},
+		"F18": {
+			"$path": "src/plain.luau",
+			"$properties": {
+				"Source": "return 2"
+			}
+		},
+		"F20": {
+			"$path": "fm.model.json",
+			"$properties": {
+				"TextSize": 20
+			}
+		}
+	}
+}

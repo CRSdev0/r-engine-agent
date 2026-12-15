@@ -1,0 +1,59 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"O1": {
+				"$className": "Configuration",
+				"$path": {
+					"optional": "missing"
+				},
+				"$attributes": {
+					"o": 1
+				}
+			},
+			"O2": {
+				"$className": "StringValue",
+				"$path": {
+					"optional": "missing"
+				},
+				"$properties": {
+					"Value": "kept"
+				}
+			},
+			"O3": {
+				"$path": {
+					"optional": "missing"
+				},
+				"$properties": {
+					"Tags": [
+						"x"
+					]
+				}
+			},
+			"O4": {
+				"$className": "Configuration",
+				"$path": {
+					"optional": "here"
+				}
+			},
+			"O5": {
+				"$className": "Folder",
+				"$path": {
+					"optional": "missing"
+				},
+				"Kid": {
+					"$className": "BoolValue"
+				}
+			}
+		},
+		"Lighting": {
+			"$path": {
+				"optional": "missing"
+			},
+			"$properties": {
+				"ClockTime": 3
+			}
+		}
+	}
+}

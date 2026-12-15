@@ -1,0 +1,12 @@
+{
+	"tops": [
+		"Model"
+	],
+	"all": [],
+	"at": {
+		"Model/Kid": [
+			"Value"
+		]
+	},
+	"root": "ReplicatedStorage"
+}

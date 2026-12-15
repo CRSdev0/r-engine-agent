@@ -1,0 +1,705 @@
+# Topic: work counters (what the work clock prices)
+#
+# What it does: lua_workcounters, what scripts made the interpreter do since the state began: instructions by opcode
+# (apart for a host's own functions, lua_setworkexempt, and for functions a code generator would compile), the objects
+# and table storage a script's instructions allocate, keys moved as tables grow, C and metamethod calls (a fast protected
+# call counts the C call of pcall / xpcall it stands for), calls into the host's own Luau, library work by size (sort
+# comparisons and calls, table.create / clone / concat items, string.split parts, string.format calls and specifiers,
+# new strings, numbers turned into strings), vector member reads and method calls, and imports looked up at run time.
+# lua_workhostcalls, lua_workhostnanos and lua_workmute let a host's native datatype operations charge the script that
+# called them.
+#
+# Why upstream lacks it: an emulator's work clock charges a script's work as a Roblox client spends it (src/cost.rs);
+# Roblox's own VM runs on the real clock and needs no counts.
+
+diff --git a/luau/VM/include/lua.h b/luau/VM/include/lua.h
+index 5a16941..e552193 100644
+--- a/luau/VM/include/lua.h
++++ b/luau/VM/include/lua.h
+@@ -351,6 +351,53 @@ typedef const char* (*lua_CategoryName)(lua_State* L, uint8_t memcat);
+ LUA_API void lua_memorydump(lua_State* L, void* file, lua_CategoryName categoryName);
+ 
+ /*
++** work counters: what scripts made the interpreter do since the state began (the counts only grow);
++** functions marked with lua_setworkexempt (a host's own Luau) count apart, in hostops only
++*/
++typedef struct lua_WorkCounters
++{
++    uint64_t ops[256]; // instructions dispatched by the interpreter, by opcode (native code counts none)
++    uint64_t allocated; // bytes of the collectable objects a script function's own instructions allocated (not its C calls)
++    uint64_t ccalls; // C functions a script function called
++    uint64_t tmcalls; // C functions called as metamethods of a script function's instructions
++    uint64_t hostops[256]; // instructions of exempt functions
++    uint64_t hostcalls; // exempt functions a script function called (directly or through a C function)
++    uint64_t objects; // collectable objects a script function's own instructions allocated (tables, closures, strings, upvalues)
++    uint64_t stored; // bytes of table storage they allocated (array and hash parts, a grown array's new size)
++    uint64_t rehashed; // keys a script function's own instructions made a table rehash (its growth)
++    int64_t hostnanos; // nanoseconds a native datatype operation charged the script (lua_workhostnanos; may be negative: a correction to what its instructions counted)
++    uint64_t muted; // while above 0 the engine's Luau prices a whole call itself (lua_workmute): lua_workhostnanos charges nothing
++    uint64_t vectormagnitudes; // .Magnitude reads the VM answered on a vector for a script's own instruction
++    uint64_t vectorunits; // .Unit reads the same way
++    uint64_t vectormethods; // method calls (NAMECALL) a script's own instruction made on a vector
++    uint64_t slowimports; // GETIMPORTs of a script's instructions that looked the global up (an unsafe environment's, an unresolved import)
++    uint64_t nativeops[256]; // instructions of the functions a code generator would compile (a --!native module's but its cold ones, @native ones): counted apart from ops
++    uint64_t numtostr; // numbers a script's work turned into strings (concatenation, tostring)
++    uint64_t sortcompares; // comparisons table.sort made for a script
++    uint64_t sortcalls; // calls table.sort made to a script's comparison function
++    uint64_t createitems; // elements table.create filled for a script
++    uint64_t cloneitems; // array and hash slots table.clone copied for a script
++    uint64_t concatitems; // items table.concat joined for a script
++    uint64_t splitparts; // parts string.split made for a script
++    uint64_t formats; // string.format calls for a script (an interpolated string is one)
++    uint64_t formatspecs; // the % specifiers they formatted
++    uint64_t newstrings; // strings a script's work made that the VM did not hold already (an equal string alive is reused)
++    uint64_t coldtables; // tables a script's work touched first in a frame (lua_coldframe), made before the frame began
++    uint64_t coldclosures; // Luau closures a script's work called first in a frame, made before it
++    uint64_t coldprotos; // functions whose code a script's work ran first in a frame, loaded before it
++    uint64_t coldcode; // the instructions of those functions (their code's size)
++} lua_WorkCounters;
++
++LUA_API const lua_WorkCounters* lua_workcounters(lua_State* L);
++// marks the Luau function at idx and every function defined in it as the host's own (not counted as script work)
++LUA_API void lua_setworkexempt(lua_State* L, int idx);
++// counts host calls for the script below the native function that asks, as if it had called exempt functions (a datatype operation served natively)
++LUA_API void lua_workhostcalls(lua_State* L, int calls);
++// charges nanoseconds to the script below the native function that asks (a datatype operation priced from Studio's own cost; negative when
++// the instructions that called it already count more than Studio spent on the whole operation)
++LUA_API void lua_workhostnanos(lua_State* L, int nanos);
++// on: one more level of muting; off: one less (the engine's Luau prices a whole call itself, as Scheduler.muted does for the host's charges)
++LUA_API void lua_workmute(lua_State* L, int on);
+ ** memory statistics
+ ** all allocated bytes are attributed to the memory category of the running thread (0..LUA_MEMORY_CATEGORIES-1)
+ */
+diff --git a/luau/VM/src/lapi.cpp b/luau/VM/src/lapi.cpp
+index 910a10e..007a19c 100644
+--- a/luau/VM/src/lapi.cpp
++++ b/luau/VM/src/lapi.cpp
+@@ -1393,6 +1393,47 @@ void lua_setthreaddata(lua_State* L, void* data)
+ ** Garbage-collection function
+ */
+ 
++const lua_WorkCounters* lua_workcounters(lua_State* L)
++{
++    return &L->global->work;
++}
++
++static void setworkexempt(Proto* p)
++{
++    p->flags |= LUAU_PROTO_WORK_EXEMPT;
++    for (int i = 0; i < p->sizep; ++i)
++        setworkexempt(p->p[i]);
++}
++
++void lua_setworkexempt(lua_State* L, int idx)
++{
++    const TValue* o = index2addr(L, idx);
++    api_check(L, isLfunction(o));
++    setworkexempt(clvalue(o)->l.p);
++}
++
++void lua_workhostcalls(lua_State* L, int calls)
++{
++    if (luaE_scriptwork(L))
++        L->global->work.hostcalls += calls;
++}
++
++void lua_workhostnanos(lua_State* L, int nanos)
++{
++    // (also for a constructor the engine's wrapper calls for a script: the host's work for a script)
++    if (L->global->work.muted == 0 && luaE_workframe(L, L->ci) != 0)
++        L->global->work.hostnanos += nanos;
++}
++
++void lua_workmute(lua_State* L, int on)
++{
++    uint64_t& muted = L->global->work.muted;
++    if (on)
++        ++muted;
++    else if (muted > 0)
++        --muted;
++}
++
+ int lua_gc(lua_State* L, int what, int data)
+ {
+     int res = 0;
+diff --git a/luau/VM/src/lbuiltins.cpp b/luau/VM/src/lbuiltins.cpp
+index 656b7dd..4e6885d 100644
+--- a/luau/VM/src/lbuiltins.cpp
++++ b/luau/VM/src/lbuiltins.cpp
+@@ -1314,6 +1314,8 @@ static int luauF_tostring(lua_State* L, StkId res, TValue* arg0, int nresults, S
+             char s[LUAI_MAXNUM2STR];
+             char* e = luai_num2str(s, nvalue(arg0));
+             setsvalue(L, res, luaS_newlstr(L, s, e - s));
++            if (luaE_scriptwork(L))
++                L->global->work.numtostr++;
+             return 1;
+         }
+         case LUA_TSTRING:
+@@ -1918,6 +1920,12 @@ static int luauF_tablecreate(lua_State* L, StkId res, TValue* arg0, int nresults
+             return -1;
+ 
+         LuaTable* t = luaH_new(L, size, 0);
++        // (createitems prices the room it made, as for the library's C function, not its array again as an instruction's storage:
++        // luaH_new counted it as one, the innermost frame being the script's)
++        if (luaE_scriptinsn(L))
++            L->global->work.stored -= uint64_t(size) * sizeof(TValue);
++        if (luaE_scriptwork(L))
++            L->global->work.createitems += unsigned(size);
+ 
+         if (nparams >= 2)
+         {
+diff --git a/luau/VM/src/lmem.cpp b/luau/VM/src/lmem.cpp
+index 2e9b151..bf69fa1 100644
+--- a/luau/VM/src/lmem.cpp
++++ b/luau/VM/src/lmem.cpp
+@@ -631,6 +631,16 @@ static LUAU_FORCEINLINE void freegcoblock(lua_State* L, int sizeClass, void* blo
+         freeclasspage<path, type>(L, freepages, allpages, page, sizeClass);
+ }
+ 
++// counts a collectable object a script's own instruction allocates (lua_WorkCounters); a C function's allocations
++// count with its call
++static void countallocated(lua_State* L, size_t nsize)
++{
++    if (!luaE_scriptinsn(L))
++        return;
++    L->global->work.allocated += nsize;
++    L->global->work.objects++;
++}
++
+ void* luaM_new_(lua_State* L, size_t nsize, uint8_t memcat)
+ {
+     global_State* g = L->global;
+@@ -705,6 +715,7 @@ GCObject* luaM_newgco_(lua_State* L, size_t nsize, uint8_t memcat, int tt, int t
+ 
+     g->totalbytes += nsize;
+     g->memcatbytes[memcat] += nsize;
++    countallocated(L, nsize);
+ 
+     if (LUAU_UNLIKELY(!!g->cb.onallocate))
+     {
+@@ -749,6 +760,7 @@ GCObject* luaM_newgcocaged_(lua_State* L, size_t nsize, uint8_t memcat, int tt,
+ 
+     g->totalbytes += nsize;
+     g->memcatbytes[memcat] += nsize;
++    countallocated(L, nsize);
+ 
+     if (LUAU_UNLIKELY(!!g->cb.onallocate))
+     {
+@@ -793,6 +805,7 @@ GCObject* luaM_newgcotagged_(lua_State* L, size_t nsize, uint8_t memcat)
+ 
+     g->totalbytes += nsize;
+     g->memcatbytes[memcat] += nsize;
++    countallocated(L, nsize);
+ 
+     if (LUAU_UNLIKELY(!!g->cb.onallocate))
+     {
+diff --git a/luau/VM/src/lobject.h b/luau/VM/src/lobject.h
+index 74e886b..199932f 100644
+--- a/luau/VM/src/lobject.h
++++ b/luau/VM/src/lobject.h
+@@ -372,6 +372,12 @@ enum ProtoExecFlag
+ /*
+ ** Function Prototypes
+ */
++// Proto flags bit of a host's own function (lua_setworkexempt): its work is not counted as a script's
++#define LUAU_PROTO_WORK_EXEMPT (1 << 7)
++// Proto flags bit of a function a code generator would compile natively (luau_load: a --!native module's but its cold ones, an
++// @native one): its instructions count in nativeops (lua_WorkCounters)
++#define LUAU_PROTO_WORK_NATIVE (1 << 6)
++
+ // clang-format off
+ typedef struct Proto
+ {
+diff --git a/luau/VM/src/lstate.cpp b/luau/VM/src/lstate.cpp
+index 03558f4..ba4c253 100644
+--- a/luau/VM/src/lstate.cpp
++++ b/luau/VM/src/lstate.cpp
+@@ -226,6 +226,7 @@ lua_State* lua_newstate(lua_Alloc allocator, void* ud)
+     g->cb = lua_Callbacks();
+     g->ecb = lua_ExecutionCallbacks();
+     g->gcstats = GCStats();
++    g->work = lua_WorkCounters();
+ 
+     g->lastprotoid = 1;
+     g->lastclassid = 1;
+diff --git a/luau/VM/src/lstate.h b/luau/VM/src/lstate.h
+index 940449f..9965c70 100644
+--- a/luau/VM/src/lstate.h
++++ b/luau/VM/src/lstate.h
+@@ -298,6 +298,9 @@ typedef struct global_State
+ #ifdef LUAI_GCMETRICS
+     GCMetrics gcmetrics;
+ #endif
++
++    lua_WorkCounters work; // what the interpreter did, for a host that charges its cost (lua_workcounters)
++
+ } global_State;
+ // clang-format on
+ 
+@@ -380,5 +383,35 @@ union GCObject
+ // macro to convert any Lua object into a GCObject
+ #define obj2gco(v) check_exp(iscollectable(v), cast_to(GCObject*, (v) + 0))
+ 
++// the work counts a Luau closure's instructions go to (lua_WorkCounters)
++// (a native module's functions count apart, in nativeops: LUAU_PROTO_WORK_NATIVE, set by luau_load)
++#define luaE_workops(L, cl) (((cl)->l.p->flags & LUAU_PROTO_WORK_EXEMPT) ? (L)->global->work.hostops : ((cl)->l.p->flags & LUAU_PROTO_WORK_NATIVE) ? (L)->global->work.nativeops : (L)->global->work.ops)
++
++// whose work L does from frame ci down: 1 when the innermost Luau frame is a script's (not exempt), 2 when it is
++// exempt and a script's frame is below it (the host's work for a script), else 0
++inline int luaE_workframe(lua_State* L, CallInfo* ci)
++{
++    if (!L->stack) // the thread's stack is still being made (its frames are not set up)
++        return 0;
++    int found = 1;
++    for (; ci >= L->base_ci; --ci)
++        if (isLua(ci))
++        {
++            if ((ci_func(ci)->l.p->flags & LUAU_PROTO_WORK_EXEMPT) == 0)
++                return found;
++            found = 2;
++        }
++    return 0;
++}
++
++// whether a script function's own instruction is running (the innermost frame is a script's Luau frame, not a C function's)
++#define luaE_scriptinsn(L) ((L)->stack && isLua((L)->ci) && !(ci_func((L)->ci)->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
++
++// the same, for an interpreted function only: a vector's members and methods are instructions of their own in native code (nativeops)
++#define luaE_interpretedinsn(L) (luaE_scriptinsn(L) && !(ci_func((L)->ci)->l.p->flags & LUAU_PROTO_WORK_NATIVE))
++
++#define luaE_scriptframe(L, ci) (luaE_workframe(L, ci) == 1)
++#define luaE_scriptwork(L) luaE_scriptframe(L, (L)->ci)
++
+ LUAI_FUNC lua_State* luaE_newthread(lua_State* L);
+ LUAI_FUNC void luaE_freethread(lua_State* L, lua_State* L1, struct lua_Page* page);
+diff --git a/luau/VM/src/lstring.cpp b/luau/VM/src/lstring.cpp
+index 7bb349e..0012c63 100644
+--- a/luau/VM/src/lstring.cpp
++++ b/luau/VM/src/lstring.cpp
+@@ -201,6 +201,9 @@ TString* luaS_buffinish(lua_State* L, TString* ts)
+ 
+     LUAU_ASSERT(ts->next == NULL);
+ 
++    if (luaE_scriptwork(L))
++        L->global->work.newstrings++;
++
+     ts->hash = h;
+     ts->data[ts->len] = '\0'; // ending 0
+     ts->atom = ATOM_UNDEF;
+@@ -233,6 +236,8 @@ TString* luaS_newlstr(lua_State* L, const char* str, size_t l)
+             }
+         }
+ 
++        if (luaE_scriptwork(L))
++            L->global->work.newstrings++;
+         return newlstr(L, str, l, h, saltedh); // not found
+     }
+     else
+@@ -248,6 +253,8 @@ TString* luaS_newlstr(lua_State* L, const char* str, size_t l)
+                 return el;
+             }
+         }
++        if (luaE_scriptwork(L))
++            L->global->work.newstrings++;
+         return newlstr(L, str, l, h, 0); // not found
+     }
+ }
+diff --git a/luau/VM/src/lstrlib.cpp b/luau/VM/src/lstrlib.cpp
+index 0fe9695..2d33b9d 100644
+--- a/luau/VM/src/lstrlib.cpp
++++ b/luau/VM/src/lstrlib.cpp
+@@ -1165,6 +1165,11 @@ static int str_format(lua_State* L)
+             luaL_addlstring(&b, buff, strlen(buff));
+         }
+     }
++    if (luaE_scriptwork(L))
++    {
++        L->global->work.formats++;
++        L->global->work.formatspecs += arg - 1;
++    }
+     luaL_pushresult(&b);
+     return 1;
+ }
+@@ -1197,6 +1202,8 @@ static int str_split(lua_State* L)
+                 lua_rawseti(L, -2, ++numMatches);
+             }
+ 
++            if (luaE_scriptwork(L))
++                L->global->work.splitparts += numMatches;
+             return 1;
+         }
+         else if (needleLen == 1)
+@@ -1249,6 +1256,9 @@ static int str_split(lua_State* L)
+ 
+         lua_pushlstring(L, spanStart, end - spanStart);
+         lua_rawseti(L, -2, ++numMatches);
++
++        if (luaE_scriptwork(L))
++            L->global->work.splitparts += numMatches;
+     }
+     else
+     {
+@@ -1289,6 +1299,9 @@ static int str_split(lua_State* L)
+             lua_pushlstring(L, spanStart, end - spanStart);
+             lua_settable(L, -3);
+         }
++
++        if (luaE_scriptwork(L))
++            L->global->work.splitparts += numMatches;
+     }
+ 
+     return 1;
+diff --git a/luau/VM/src/ltable.cpp b/luau/VM/src/ltable.cpp
+index 10d8430..2ad7474 100644
+--- a/luau/VM/src/ltable.cpp
++++ b/luau/VM/src/ltable.cpp
+@@ -547,10 +547,19 @@ static int hashslotsused(const LuaTable* t)
+     return totaluse;
+ }
+ 
++// counts the table storage a script's own instruction allocates (lua_WorkCounters)
++static void countstored(lua_State* L, size_t bytes)
++{
++    if (luaE_scriptinsn(L))
++        L->global->work.stored += bytes;
++}
++
+ static void setarrayvector(lua_State* L, LuaTable* t, int size)
+ {
+     if (size > MAXSIZE)
+         luaG_runerror(L, "table overflow");
++    if (size > t->sizearray)
++        countstored(L, size * sizeof(TValue));
+     luaM_reallocarray(L, t->array, t->sizearray, size, TValue, t->memcat);
+     TValue* array = t->array;
+     for (int i = t->sizearray; i < size; i++)
+@@ -573,6 +582,7 @@ static void setnodevector(lua_State* L, LuaTable* t, int size)
+         if (lsize > MAXBITS)
+             luaG_runerror(L, "table overflow");
+         size = twoto(lsize);
++        countstored(L, size * sizeof(LuaNode));
+         t->node = luaM_newarray(L, size, LuaNode, t->memcat);
+         for (i = 0; i < size; i++)
+         {
+@@ -667,6 +677,12 @@ static void resize(lua_State* L, LuaTable* t, int nasize, int nhsize)
+         }
+     }
+ 
++    // (the table storage this resize allocated, counted as setarrayvector and setnodevector count theirs)
++    if (nasize > oldsizearray)
++        countstored(L, nasize * sizeof(TValue));
++    if (nhsize != 0)
++        countstored(L, nhsize * sizeof(LuaNode));
++
+     // update table structure now that both allocations succeeded
+     t->array = newarray;
+     t->sizearray = nasize;
+@@ -746,6 +762,9 @@ static void rehash(lua_State* L, LuaTable* t, int newintkey)
+     if (!IsIntKey)
+     {
+         int nh = hashslotsused(t) + 1;
++        // (the keys this rehash moves: the hash part's and the new one; the array part stays)
++        if (luaE_scriptinsn(L))
++            L->global->work.rehashed += nh;
+         resize(L, t, t->sizearray, nh);
+         return;
+     }
+@@ -799,6 +818,9 @@ static void rehash(lua_State* L, LuaTable* t, int newintkey)
+         nasize = adjustasize(t, nasize, newintkey);
+     }
+ 
++    if (luaE_scriptinsn(L))
++        L->global->work.rehashed += totaluse;
++
+     // resize the table to new computed sizes
+     resize(L, t, nasize, nh);
+ }
+@@ -1239,6 +1261,7 @@ LuaTable* luaH_clone(lua_State* L, LuaTable* tt)
+ 
+     if (tt->sizearray)
+     {
++        countstored(L, tt->sizearray * sizeof(TValue));
+         t->array = luaM_newarray(L, tt->sizearray, TValue, t->memcat);
+         maybesetaboundary(t, getaboundary(tt));
+         t->sizearray = tt->sizearray;
+@@ -1249,6 +1272,7 @@ LuaTable* luaH_clone(lua_State* L, LuaTable* tt)
+     if (tt->node != dummynode)
+     {
+         int size = 1 << tt->lsizenode;
++        countstored(L, size * sizeof(LuaNode));
+         t->node = luaM_newarray(L, size, LuaNode, t->memcat);
+         t->lsizenode = tt->lsizenode;
+         t->nodemask8 = tt->nodemask8;
+diff --git a/luau/VM/src/ltablib.cpp b/luau/VM/src/ltablib.cpp
+index 6d51442..6cd70c9 100644
+--- a/luau/VM/src/ltablib.cpp
++++ b/luau/VM/src/ltablib.cpp
+@@ -325,6 +325,8 @@ static int tconcat(lua_State* L)
+     int last = luaL_opt(L, luaL_checkinteger, 4, lua_objlen(L, 1));
+ 
+     LuaTable* t = hvalue(L->base);
++    if (last >= i && luaE_scriptwork(L))
++        L->global->work.concatitems += unsigned(last - i + 1);
+ 
+     luaL_Strbuf b;
+     luaL_buffinit(L, &b);
+@@ -400,6 +402,7 @@ static int sort_func(lua_State* L, const TValue* l, const TValue* r)
+     setobj2s(L, L->top + 1, l);
+     setobj2s(L, L->top + 2, r);
+     L->top += 3; // safe because of LUA_MINSTACK guarantee
++    L->global->work.sortcalls++;
+     luaD_call(L, L->top - 3, 1);
+     L->top -= 1; // maintain stack depth
+ 
+@@ -425,6 +428,7 @@ inline int sort_less(lua_State* L, LuaTable* t, int i, int j, SortPredicate pred
+     int n = t->sizearray;
+     LUAU_ASSERT(unsigned(i) < unsigned(n) && unsigned(j) < unsigned(n)); // contract maintained in sort_less after predicate call
+ 
++    L->global->work.sortcompares++;
+     int res = pred(L, &arr[i], &arr[j]);
+ 
+     // predicate call may resize the table, which is invalid
+@@ -562,7 +566,17 @@ static int tsort(lua_State* L)
+     lua_settop(L, 2); // make sure there are two arguments
+ 
+     if (n > 0)
++    {
++        // (sort_less and sort_func count as they go: a sort no script asked for gives its counts back)
++        uint64_t compares = L->global->work.sortcompares, calls = L->global->work.sortcalls;
++        bool counted = luaE_scriptwork(L);
+         sort_rec(L, t, 0, n - 1, n, pred);
++        if (!counted)
++        {
++            L->global->work.sortcompares = compares;
++            L->global->work.sortcalls = calls;
++        }
++    }
+     return 0;
+ }
+ 
+@@ -571,6 +585,8 @@ static int tcreate(lua_State* L)
+     int size = luaL_checkinteger(L, 1);
+     if (size < 0)
+         luaL_argerror(L, 1, "size out of range");
++    if (luaE_scriptwork(L))
++        L->global->work.createitems += unsigned(size);
+ 
+     if (!lua_isnoneornil(L, 2))
+     {
+@@ -683,7 +699,10 @@ static int tclone(lua_State* L)
+     luaL_checktype(L, 1, LUA_TTABLE);
+     luaL_argcheck(L, !luaL_getmetafield(L, 1, "__metatable"), 1, "table has a protected metatable");
+ 
+-    LuaTable* tt = luaH_clone(L, hvalue(L->base));
++    LuaTable* source = hvalue(L->base);
++    if (luaE_scriptwork(L))
++        L->global->work.cloneitems += unsigned(source->sizearray) + (source->node == &luaH_dummynode ? 0u : unsigned(sizenode(source)));
++    LuaTable* tt = luaH_clone(L, source);
+ 
+     TValue v;
+     sethvalue(L, &v, tt);
+diff --git a/luau/VM/src/lvmexecute.cpp b/luau/VM/src/lvmexecute.cpp
+index fe2e99e..0f19fbf 100644
+--- a/luau/VM/src/lvmexecute.cpp
++++ b/luau/VM/src/lvmexecute.cpp
+@@ -139,9 +139,12 @@ LUAU_FASTFLAG(LuauRuntimeFeedback)
+  * VM_CONTINUE() Use an opcode override to dispatch with computed goto or
+  * switch statement to skip a LOP_BREAK instruction.
+  */
++// Counts each instruction the interpreter dispatches (lua_workcounters)
++#define VM_COUNT_OP(op) (workops[uint8_t(op)]++)
++
+ #if VM_USE_CGOTO
+ #define VM_CASE(op) CASE_##op:
+-#define VM_NEXT() goto*(SingleStep ? &&dispatch : kDispatchTable[LUAU_INSN_OP(*pc)])
++#define VM_NEXT() goto*(SingleStep ? &&dispatch : (VM_COUNT_OP(LUAU_INSN_OP(*pc)), kDispatchTable[LUAU_INSN_OP(*pc)]))
+ #define VM_CONTINUE(op) goto* kDispatchTable[uint8_t(op)]
+ #else
+ #define VM_CASE(op) case op:
+@@ -255,6 +258,7 @@ static void luau_execute(lua_State* L)
+     StkId base;
+     TValue* k;
+     const Instruction* pc;
++    uint64_t* workops; // where cl's instructions are counted (luaE_workops)
+ 
+     // In debug builds, compilers will often layout each variable in its own stack slot
+     // This can considerably increase the stack frame of the interpreter loop and cause C stack overflows under the LUAI_MAXCCALLS limit
+@@ -280,6 +284,11 @@ static void luau_execute(lua_State* L)
+     LUAU_ASSERT(L->isactive);
+     LUAU_ASSERT(!isblack(obj2gco(L))); // we don't use luaC_threadbarrier because active threads never turn black
+ 
++    // (a frame that starts here: luau_execute also continues a frame once a call it made returns, as the yieldable pcall and
++    // the fast pcall continue their caller, which is not a call)
++    if ((clvalue(L->ci->func)->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && L->ci->savedpc == L->ci->p->code && luaE_scriptframe(L, L->ci - 1))
++        L->global->work.hostcalls++;
++
+ #if !(defined(_MSC_VER) && _MSC_VER < 1930)
+     if ((L->ci->flags & LUA_CALLINFO_NATIVE) && !SingleStep)
+     {
+@@ -298,6 +307,7 @@ reentry:
+ 
+     pc = L->ci->savedpc;
+     cl = clvalue(L->ci->func);
++    workops = luaE_workops(L, cl);
+     base = L->base;
+     k = L->ci->p->k;
+ 
+@@ -323,12 +333,14 @@ reentry:
+             }
+ 
+ #if VM_USE_CGOTO
++            VM_COUNT_OP(LUAU_INSN_OP(*pc));
+             VM_CONTINUE(LUAU_INSN_OP(*pc));
+ #endif
+         }
+ 
+ #if !VM_USE_CGOTO
+         size_t dispatchOp = LUAU_INSN_OP(*pc);
++        VM_COUNT_OP(dispatchOp);
+ 
+     dispatchContinue:
+         switch (dispatchOp)
+@@ -504,6 +516,9 @@ reentry:
+                 {
+                     uint32_t aux = *pc++;
+ 
++                    // (a host's work counters: the lookup a resolved import saves)
++                    if (!(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
++                        L->global->work.slowimports++;
+                     VM_PROTECT(luaV_getimport(L, cl->env, k, ra, aux, /* propagatenil= */ false));
+                     VM_NEXT();
+                 }
+@@ -977,6 +992,9 @@ reentry:
+                     LuaTable* mt = ttisuserdata(rb) ? uvalue(rb)->metatable : L->global->mt[ttype(rb)];
+                     const TValue* tmi = 0;
+ 
++                    if (ttisvector(rb) && luaE_interpretedinsn(L))
++                        L->global->work.vectormethods++;
++
+                     // fast-path: metatable with __namecall
+                     if (const TValue* fn = fasttm(L, mt, TM_NAMECALL))
+                     {
+@@ -1112,7 +1130,10 @@ reentry:
+                     // this will result in execution continuing in native code, and is equivalent to if (p->execdata) but has no additional overhead
+                     // note that p->codeentry may point *outside* of p->code..p->code+p->sizecode, but that pointer never gets saved to savedpc.
+                     pc = SingleStep ? p->code : p->codeentry;
++                    if ((ccl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && !(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
++                        L->global->work.hostcalls++;
+                     cl = ccl;
++                    workops = luaE_workops(L, cl);
+                     base = L->base;
+                     k = p->k;
+                     VM_NEXT();
+@@ -1120,6 +1141,8 @@ reentry:
+                 else
+                 {
+                     lua_CFunction func = ccl->c.f;
++                    if ((cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) == 0)
++                        L->global->work.ccalls++;
+                     int n = func(L);
+ 
+                     // yield
+@@ -1224,7 +1247,10 @@ reentry:
+                     // this will result in execution continuing in native code, and is equivalent to if (p->execdata) but has no additional overhead
+                     // note that p->codeentry may point *outside* of p->code..p->code+p->sizecode, but that pointer never gets saved to savedpc.
+                     pc = SingleStep ? p->code : p->codeentry;
++                    if ((ccl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && !(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
++                        L->global->work.hostcalls++;
+                     cl = ccl;
++                    workops = luaE_workops(L, cl);
+                     base = L->base;
+                     k = p->k;
+                     VM_NEXT();
+@@ -1235,6 +1261,8 @@ reentry:
+                         VM_PATCH_AUX(pc - 1, LUAU_INSN_FBSLOT_SEALED);
+ 
+                     lua_CFunction func = ccl->c.f;
++                    if ((cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) == 0)
++                        L->global->work.ccalls++;
+                     int n = func(L);
+ 
+                     // yield
+@@ -1322,6 +1350,7 @@ reentry:
+                 // reentry
+                 pc = cip->savedpc;
+                 cl = nextcl;
++                workops = luaE_workops(L, cl);
+                 base = L->base;
+                 k = nextproto->k;
+                 VM_NEXT();
+@@ -3747,6 +3776,11 @@ reentry:
+                 if (errfunc < 0)
+                     VM_NEXT();
+ 
++                // (the call of pcall / xpcall the skipped fallback makes, counted as the C call it is: a client's fast protected
++                // call costs what that call did, 18 ns a pcall in a 0.747 client against 17.9 in a 0.744 one that made the call)
++                if ((cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) == 0)
++                    L->global->work.ccalls++;
++
+                 L->ci->savedpc = pc + skip + 1; // return skips the fallback path
+ 
+                 L->top = ra + 1 + nparams;
+@@ -3769,7 +3803,10 @@ reentry:
+ 
+                     // reentry into the call (see LOP_CALL for description of how native calls are handled with 'codeentry')
+                     pc = SingleStep ? p->code : p->codeentry;
++                    if ((fcl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && !(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
++                        L->global->work.hostcalls++;
+                     cl = fcl;
++                    workops = luaE_workops(L, cl);
+                     base = L->base;
+                     k = p->k;
+                     VM_NEXT();
+@@ -4076,6 +4113,8 @@ int luau_precall(lua_State* L, StkId func, int nresults)
+     else
+     {
+         lua_CFunction func = ccl->c.f;
++        if (luaE_scriptwork(L))
++            L->global->work.ccalls++;
+         int n = func(L);
+ 
+         // yield
+diff --git a/luau/VM/src/lvmload.cpp b/luau/VM/src/lvmload.cpp
+index dfa1529..2ee910f 100644
+--- a/luau/VM/src/lvmload.cpp
++++ b/luau/VM/src/lvmload.cpp
+@@ -994,6 +994,17 @@ static int loadsafe(
+     uint32_t mainid = readVarInt(data, size, offset);
+     Proto* main = protos[mainid];
+ 
++    // the functions a code generator compiles natively count apart (lua_WorkCounters nativeops), whether or not this VM compiles
++    // them: a --!native module's but the cold ones (CodeGenLower.h gatherFunctions), else those with the native attribute
++    for (unsigned int i = 0; i < protoCount; ++i)
++    {
++        Proto* p = protos[i];
++        bool native = (main->flags & LPF_NATIVE_MODULE) ? (p->flags & LPF_NATIVE_COLD) == 0
++                                                         : p != main && (main->flags & LPF_NATIVE_FUNCTION) && (p->flags & LPF_NATIVE_FUNCTION);
++        if (native)
++            p->flags |= LUAU_PROTO_WORK_NATIVE;
++    }
++
+     luaC_threadbarrier(L);
+ 
+     Closure* cl = luaF_newLclosure(L, 0, envt, main);
+diff --git a/luau/VM/src/lvmutils.cpp b/luau/VM/src/lvmutils.cpp
+index 53e6841..b29542d 100644
+--- a/luau/VM/src/lvmutils.cpp
++++ b/luau/VM/src/lvmutils.cpp
+@@ -45,6 +45,8 @@ int luaV_tostring(lua_State* L, StkId obj)
+         char* e = luai_num2str(s, n);
+         LUAU_ASSERT(e < s + sizeof(s));
+         setsvalue(L, obj, luaS_newlstr(L, s, e - s));
++        if (luaE_scriptwork(L))
++            L->global->work.numtostr++;
+         return 1;
+     }
+ }
+@@ -758,6 +760,8 @@ LUAU_NOINLINE void luaV_callTM(lua_State* L, int nparams, int res)
+     LUAU_ASSERT(L->top == L->base + nparams);
+ 
+     lua_CFunction func = clvalue(fun)->c.f;
++    if (luaE_scriptwork(L))
++        L->global->work.tmcalls++;
+     int n = func(L);
+     LUAU_ASSERT(n >= 0); // yields should have been blocked by nCcalls
+ 

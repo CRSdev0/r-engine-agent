@@ -1,0 +1,28 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"NameProp": {
+				"$className": "Folder",
+				"$properties": {
+					"Name": "Other"
+				}
+			},
+			"NameExplicit": {
+				"$className": "Folder",
+				"$properties": {
+					"Name": {
+						"String": "Other"
+					}
+				}
+			},
+			"ClassNameProp": {
+				"$className": "Folder",
+				"$properties": {
+					"ClassName": "Part"
+				}
+			}
+		}
+	}
+}

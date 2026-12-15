@@ -1,0 +1,3167 @@
+# Topic: hot script code compiled to x86-64 with the work clock kept
+#
+# What it does: with luau_codegen_set_work_clocked on, a script proto loaded for tiered compilation compiles to native
+# code after the tiered threshold's calls (16: globals.rs start) or after 64 loop backedges (it enters the compiled
+# loop there, luau_codegen_osr_enter). The native code counts what the counting interpreter counts, to the same
+# values at the same points: each basic block adds its opcode counts in one ADD_WORK_BLOCK (skipped while
+# global->workoff is set), cold tables, closures and code are touched as the interpreter touches them
+# (TOUCH_COLD_TABLE, per-block cold flags), and C calls, metamethods, FASTPCALL, userdata speculation and vector
+# methods are counted as the interpreter counts them. Floating point gives the interpreter's bits: no FMA3, no a*b+c
+# or reciprocal folds, vector sums added in the interpreter's order, and no identity folds (a * 1, a - 0, a / 1) or
+# skipped float32 round trips, which would keep a subnormal the engine's float mode flushes.
+# Under SingleStep or ProfileCalls such a proto runs interpreted. Opt-in traces cost nothing when off
+# (R_ENGINE_WORK_JIT_TRACE, R_ENGINE_WORK_JIT_DUMP_IR, R_ENGINE_WORK_JIT_MAX, R_ENGINE_WORK_JIT_ONLY).
+# luau_codegen_is_native says whether a function runs native code (the tests' check that it compiled).
+#
+# Why upstream lacks it: upstream has no work clock, cold counters or loop-backedge entry into compiled code.
+
+diff --git a/luau/CodeGen/include/Luau/CodeGen.h b/luau/CodeGen/include/Luau/CodeGen.h
+index e6a9406..c5231d1 100644
+--- a/luau/CodeGen/include/Luau/CodeGen.h
++++ b/luau/CodeGen/include/Luau/CodeGen.h
+@@ -129,6 +129,7 @@ void create(lua_State* L, SharedCodeGenContext* codeGenContext);
+ void setNativeExecutionEnabled(lua_State* L, bool enabled);
+ void setTieredThreshold(lua_State* L, unsigned int threshold);
+ void setTieredLoad(lua_State* L, bool enabled);
++void setWorkClocked(lua_State* L, bool enabled);
+ 
+ // Given a name, this function must return the index of the type which matches the type array used all CompilationOptions and AssemblyOptions
+ // If the type is unknown, 0xff has to be returned
+diff --git a/luau/CodeGen/include/Luau/IrBuilder.h b/luau/CodeGen/include/Luau/IrBuilder.h
+index 6f94998..0937cec 100644
+--- a/luau/CodeGen/include/Luau/IrBuilder.h
++++ b/luau/CodeGen/include/Luau/IrBuilder.h
+@@ -36,6 +36,10 @@ struct IrBuilder
+     void checkSafeEnv(int pcpos);
+     IrCounterSet& addUpdateCounters();
+ 
++    void addPendingWorkOp(uint8_t op, uint32_t pcpos, uint32_t nextPc);
++    void flushPendingWork();
++    void emitSingleWorkOp(uint8_t op, uint32_t pcpos, uint32_t nextPc);
++
+     // Clones all instructions into the current block
+     // Source block that is cloned cannot use values coming in from a predecessor
+     void clone(std::vector<uint32_t> sourceIdxs, bool removeCurrentTerminator);
+@@ -99,6 +103,12 @@ struct IrBuilder
+ 
+     std::vector<LoopInfo> numericLoopStack;
+ 
++    uint16_t pendingWorkCounts[LOP__COUNT] = {};
++    uint8_t pendingWorkOps[LOP__COUNT] = {};
++    uint32_t pendingWorkUsed = 0;
++    uint32_t pendingWorkStartPc = ~0u;
++    uint32_t pendingWorkEndPc = ~0u;
++
+     // Similar to BytecodeBuilder, duplicate constants are removed used the same method
+     struct ConstantKey
+     {
+diff --git a/luau/CodeGen/include/Luau/IrData.h b/luau/CodeGen/include/Luau/IrData.h
+index bed23ff..7d3e7b1 100644
+--- a/luau/CodeGen/include/Luau/IrData.h
++++ b/luau/CodeGen/include/Luau/IrData.h
+@@ -774,6 +774,14 @@ enum class IrCmd : uint8_t
+     // A: unsigned int (counter set index)
+     UPDATE_COUNTERS,
+ 
++    // Flush exact work-clock opcode counts and check per-block cold code marker
++    // A: unsigned int (work block index in IrFunction::workBlocks)
++    ADD_WORK_BLOCK,
++
++    // Check COLDBIT on a table pointer and call luaC_coldtouch if cold
++    // A: pointer (LuaTable)
++    TOUCH_COLD_TABLE,
++
+     // Handle GC write barrier (forward)
+     // A: pointer (GCObject)
+     // B: Rn (TValue that was written to the object)
+@@ -1649,6 +1657,20 @@ struct VmEnvironmentInfo
+     bool hasXpcall = false;
+ };
+ 
++struct IrWorkOpPair
++{
++    uint16_t op = 0;
++    uint16_t count = 0;
++};
++
++struct IrWorkBlock
++{
++    SmallVector<IrWorkOpPair, 8> pairs;
++    uint32_t startPc = 0;
++    uint32_t endPc = 0;
++    uint32_t coldBlockIdx = 0;
++};
++
+ struct IrFunction
+ {
+     std::vector<IrBlock> blocks;
+@@ -1665,6 +1687,12 @@ struct IrFunction
+ 
+     std::vector<uint32_t> extraNativeData;
+ 
++    std::vector<IrWorkBlock> workBlocks;
++    uint8_t* coldBlocks = nullptr;
++    uint32_t coldBlockCount = 0;
++    bool workClocked = false;
++    bool workNative = false;
++
+     // For each instruction, an operand that can be used to recompute the value
+     std::vector<ValueRestoreLocation> valueRestoreOps;
+     std::vector<uint32_t> validRestoreOpBlocks;
+diff --git a/luau/CodeGen/include/Luau/NativeProtoExecData.h b/luau/CodeGen/include/Luau/NativeProtoExecData.h
+index 768be5d..7f6438a 100644
+--- a/luau/CodeGen/include/Luau/NativeProtoExecData.h
++++ b/luau/CodeGen/include/Luau/NativeProtoExecData.h
+@@ -39,6 +39,13 @@ struct NativeProtoExecDataHeader
+ 
+     // The size of the native code for this NativeProto, in bytes.
+     size_t nativeCodeSize = 0;
++
++    // Per-block cold-code warm flags for work-clocked native protos (allocated outside the Luau GC heap).
++    uint8_t* coldBlocks = nullptr;
++    uint32_t coldBlockCount = 0;
++    uint32_t workClocked = 0;
++
++    ~NativeProtoExecDataHeader() noexcept;
+ };
+ 
+ // Make sure that the instruction offsets array following the header will be
+diff --git a/luau/CodeGen/include/luacodegen.h b/luau/CodeGen/include/luacodegen.h
+index 069d398..501cfc9 100644
+--- a/luau/CodeGen/include/luacodegen.h
++++ b/luau/CodeGen/include/luacodegen.h
+@@ -22,3 +22,9 @@ LUACODEGEN_API void luau_codegen_set_tiered(lua_State* L, unsigned int threshold
+ 
+ // control whether newly loaded protos arm for tiered compilation (keeps already-armed protos active)
+ LUACODEGEN_API void luau_codegen_set_tiered_load(lua_State* L, int enabled);
++
++// control whether tiered non-exempt protos compile with exact work-clock and cold-tracking instrumentation
++LUACODEGEN_API void luau_codegen_set_work_clocked(lua_State* L, int enabled);
++
++// whether the function at idx runs native code (compiled eagerly, or tiered up since)
++LUACODEGEN_API int luau_codegen_is_native(lua_State* L, int idx);
+diff --git a/luau/CodeGen/src/CodeGenContext.cpp b/luau/CodeGen/src/CodeGenContext.cpp
+index 34f09b8..481be75 100644
+--- a/luau/CodeGen/src/CodeGenContext.cpp
++++ b/luau/CodeGen/src/CodeGenContext.cpp
+@@ -18,9 +18,11 @@
+ #include "lfunc.h"
+ #include "lgc.h"
+ #include "lmem.h"
++#include "lprofile.h"
+ #include "ltable.h"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ 
+ #include <stdio.h>
+ 
+@@ -441,6 +443,12 @@ static void onCloseState(lua_State* L)
+ 
+ static void onDestroyFunction(lua_State* L, Proto* proto)
+ {
++    if ((proto->execflags & PEF_WORK_CLOCKED) != 0)
++    {
++        luaC_unregistercoldblocks(L, proto);
++        proto->execflags &= ~uint8_t(PEF_WORK_CLOCKED);
++    }
++
+     if (FFlag::LuauCodegenRuntimeFeedback)
+     {
+         BaseCodeGenContext* codeGenContext = getCodeGenContext(L);
+@@ -462,8 +470,33 @@ static void onDestroyFunction(lua_State* L, Proto* proto)
+     proto->codeentry = proto->code;
+ }
+ 
++static bool envFlagEnabled(const char* name)
++{
++    const char* value = std::getenv(name);
++    return value != nullptr && value[0] != '\0' && (value[0] != '0' || value[1] != '\0');
++}
++
++static int envIntOrDefault(const char* name, int fallback)
++{
++    const char* value = std::getenv(name);
++    return (value != nullptr && value[0] != '\0') ? std::atoi(value) : fallback;
++}
++
+ static int onEnter(lua_State* L, Proto* proto)
+ {
++    if ((proto->execflags & PEF_WORK_CLOCKED) != 0 &&
++        (L->singlestep || L->global->profilecalls || (luaP_state != nullptr && luaP_stepping(L))))
++    {
++        L->ci->flags &= ~LUA_CALLINFO_NATIVE;
++        return 1;
++    }
++
++    if ((proto->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff)
++    {
++        luaC_touch(L, clvalue(L->ci->func));
++        luaC_touch(L, proto);
++    }
++
+     BaseCodeGenContext* codeGenContext = getCodeGenContext(L);
+ 
+     CODEGEN_ASSERT(proto->execdata);
+@@ -472,7 +505,53 @@ static int onEnter(lua_State* L, Proto* proto)
+     uintptr_t target = proto->exectarget + static_cast<uint32_t*>(proto->execdata)[L->ci->savedpc - proto->code];
+ 
+     // Returns 1 to finish the function in the VM
+-    return GateFn(codeGenContext->context.gateEntry)(L, proto, target, &codeGenContext->context);
++    int res = GateFn(codeGenContext->context.gateEntry)(L, proto, target, &codeGenContext->context);
++
++    static const bool kWorkJitTrace = envFlagEnabled("R_ENGINE_WORK_JIT_TRACE");
++    if (LUAU_UNLIKELY(kWorkJitTrace) && res == 1 && L->ci && L->ci->p && (L->ci->p->execflags & PEF_WORK_CLOCKED) != 0 &&
++        L->ci->savedpc >= L->ci->p->code && L->ci->savedpc < L->ci->p->code + L->ci->p->sizecode)
++    {
++        Proto* ep = L->ci->p;
++        int epc = int(L->ci->savedpc - ep->code);
++        int eop = LUAU_INSN_OP(*L->ci->savedpc);
++        static const Proto* seenProto[64];
++        static int seenPc[64];
++        static uint64_t seenCount[64];
++        static int seenLen = 0;
++        int idx = -1;
++        for (int k = 0; k < seenLen; ++k)
++        {
++            if (seenProto[k] == ep && seenPc[k] == epc)
++            {
++                idx = k;
++                break;
++            }
++        }
++        if (idx < 0 && seenLen < 64)
++        {
++            idx = seenLen++;
++            seenProto[idx] = ep;
++            seenPc[idx] = epc;
++            seenCount[idx] = 0;
++            std::fprintf(
++                stderr,
++                "[work-jit:vmexit] src=%s fn=%s line=%d pc=%d op=%d\n",
++                ep->source ? getstr(ep->source) : "?",
++                ep->debugname ? getstr(ep->debugname) : "?",
++                ep->linedefined,
++                epc,
++                eop
++            );
++        }
++        if (idx >= 0)
++        {
++            seenCount[idx]++;
++            if (seenCount[idx] == 100 || seenCount[idx] == 1000 || seenCount[idx] == 10000)
++                std::fprintf(stderr, "[work-jit:vmexit-count] idx=%d pc=%d count=%llu\n", idx, epc, (unsigned long long)seenCount[idx]);
++        }
++    }
++
++    return res;
+ }
+ 
+ static int onEnterDisabled(lua_State* L, Proto* proto)
+@@ -812,7 +891,8 @@ static void computeFeedback(lua_State* L, const FunctionBuildHistory& history, B
+     const std::vector<Proto*>& protos,
+     const CompilationOptions& options,
+     CompilationStats* stats,
+-    const std::vector<BytecodeFeedback>* feedback
++    const std::vector<BytecodeFeedback>* feedback,
++    bool workClocked = false
+ );
+ 
+ static void logEventSimple(VmCodeGenData& vmData, Proto* p, const char* message)
+@@ -1134,7 +1214,7 @@ void create(lua_State* L, SharedCodeGenContext* codeGenContext)
+     initializeExecutionCallbacks(L, codeGenContext);
+ }
+ 
+-[[nodiscard]] static NativeProtoExecDataPtr createNativeProtoExecData(Proto* proto, const IrBuilder& ir)
++[[nodiscard]] static NativeProtoExecDataPtr createNativeProtoExecData(Proto* proto, IrBuilder& ir)
+ {
+     uint32_t extraDataCount = uint32_t(ir.function.extraNativeData.size());
+ 
+@@ -1168,6 +1248,11 @@ void create(lua_State* L, SharedCodeGenContext* codeGenContext)
+     header.bytecodeId = uint32_t(proto->bytecodeid);
+     header.bytecodeInstructionCount = proto->sizecode;
+     header.extraDataCount = extraDataCount;
++    header.coldBlocks = ir.function.coldBlocks;
++    header.coldBlockCount = ir.function.coldBlockCount;
++    header.workClocked = ir.function.workClocked ? 1u : 0u;
++    ir.function.coldBlocks = nullptr;
++    ir.function.coldBlockCount = 0;
+ 
+     return nativeExecData;
+ }
+@@ -1183,10 +1268,13 @@ template<typename AssemblyBuilder>
+     const CompilationOptions& options,
+     CodeGenCompilationResult& result,
+     const VmEnvironmentInfo& envInfo,
+-    const BytecodeFeedback* feedback
++    const BytecodeFeedback* feedback,
++    bool workClocked = false
+ )
+ {
+     IrBuilder ir(options.hooks, envInfo);
++    ir.function.workClocked = workClocked;
++    ir.function.workNative = (proto->flags & LUAU_PROTO_WORK_NATIVE) != 0;
+ 
+     if (FFlag::LuauCodegenRuntimeFeedback)
+     {
+@@ -1226,11 +1314,47 @@ template<typename AssemblyBuilder>
+     AssemblyOptions assemblyOptions;
+     assemblyOptions.compilationOptions = options;
+ 
++    static const bool kWorkJitDumpIr = envFlagEnabled("R_ENGINE_WORK_JIT_DUMP_IR");
++    if (LUAU_UNLIKELY(kWorkJitDumpIr) && workClocked)
++    {
++        std::string irText = toString(ir.function, IncludeUseInfo::No);
++        std::fprintf(
++            stderr,
++            "=== WORK_JIT IR_BEFORE %s:%d ===\n%s\n=== WORKBLOCKS (%zu) ===\n",
++            proto->source ? getstr(proto->source) : "?",
++            proto->linedefined,
++            irText.c_str(),
++            ir.function.workBlocks.size()
++        );
++        for (size_t wi = 0; wi < ir.function.workBlocks.size(); ++wi)
++        {
++            const auto& wb = ir.function.workBlocks[wi];
++            std::fprintf(stderr, "wb[%zu] pc=%u..%u:", wi, wb.startPc, wb.endPc);
++            for (const auto& p : wb.pairs)
++                std::fprintf(stderr, " %u:%u", p.op, p.count);
++            std::fprintf(stderr, "\n");
++        }
++    }
++
+     if (!lowerFunction(ir, logger, build, helpers, proto, assemblyOptions, /* stats */ nullptr, result))
+     {
++        std::free(ir.function.coldBlocks);
++        ir.function.coldBlocks = nullptr;
+         return {};
+     }
+ 
++    if (LUAU_UNLIKELY(kWorkJitDumpIr) && workClocked)
++    {
++        std::string irText = toString(ir.function, IncludeUseInfo::No);
++        std::fprintf(
++            stderr,
++            "=== WORK_JIT IR_AFTER %s:%d ===\n%s\n=== END_IR ===\n",
++            proto->source ? getstr(proto->source) : "?",
++            proto->linedefined,
++            irText.c_str()
++        );
++    }
++
+     return createNativeProtoExecData(proto, ir);
+ }
+ 
+@@ -1297,7 +1421,8 @@ template<typename AssemblyBuilder>
+     const std::vector<Proto*>& protos,
+     const CompilationOptions& options,
+     CompilationStats* stats,
+-    const std::vector<BytecodeFeedback>* feedbacks
++    const std::vector<BytecodeFeedback>* feedbacks,
++    bool workClocked
+ )
+ {
+     CODEGEN_ASSERT(feedbacks == nullptr || feedbacks->size() == protos.size());
+@@ -1309,7 +1434,11 @@ template<typename AssemblyBuilder>
+     A64::AssemblyBuilderA64 build(/* logger= */ nullptr, cpuFeatures);
+ #else
+     static unsigned int cpuFeatures = getCpuFeaturesX64();
+-    X64::AssemblyBuilderX64 build(/* logger= */ nullptr, cpuFeatures);
++    unsigned int features = cpuFeatures;
++    // Disable FMA3 in exact/work-clocked mode so a * b + c rounds identically to MSVC /fp:precise
++    if (!L->global->workoff || workClocked)
++        features &= ~X64::Feature_FMA3;
++    X64::AssemblyBuilderX64 build(/* logger= */ nullptr, features);
+ #endif
+ 
+     ModuleHelpers helpers;
+@@ -1341,8 +1470,9 @@ template<typename AssemblyBuilder>
+ 
+         const BytecodeFeedback* feedback = feedbacks ? &(*feedbacks)[i] : nullptr;
+ 
+-        NativeProtoExecDataPtr nativeExecData =
+-            createNativeFunction(nullptr, build, helpers, protos[i], irInstCount, totalIrInstCount, options, protoResult, envInfo, feedback);
++        NativeProtoExecDataPtr nativeExecData = createNativeFunction(
++            nullptr, build, helpers, protos[i], irInstCount, totalIrInstCount, options, protoResult, envInfo, feedback, workClocked
++        );
+ 
+         if (nativeExecData != nullptr)
+         {
+@@ -1424,6 +1554,23 @@ template<typename AssemblyBuilder>
+ 
+     if (bindResult.compilationResult != CodeGenCompilationResult::Success)
+         compilationResult.result = bindResult.compilationResult;
++    else if (workClocked)
++    {
++        const std::vector<Proto*>& boundProtos = (!FFlag::LuauCodegenRuntimeFeedback || moduleId) ? protos : compiledProtos;
++        for (Proto* p : boundProtos)
++        {
++            if (p && p->execdata)
++            {
++                NativeProtoExecDataHeader& header = getNativeProtoExecDataHeader(static_cast<uint32_t*>(p->execdata));
++                if (header.workClocked)
++                {
++                    p->execflags |= PEF_WORK_CLOCKED;
++                    if (header.coldBlocks && header.coldBlockCount > 0)
++                        luaC_registercoldblocks(L, p, header.coldBlocks, header.coldBlockCount);
++                }
++            }
++        }
++    }
+ 
+     return compilationResult;
+ }
+@@ -1469,7 +1616,37 @@ static void compileSingleProto(lua_State* L, Proto* proto)
+     CompilationOptions options;
+     std::vector<Proto*> protos;
+     protos.push_back(proto);
+-    (void)compileProtos({}, L, codeGenContext, protos, options, nullptr, nullptr);
++    bool workClocked = L->global->tiered_work_clocked && (proto->flags & LUAU_PROTO_WORK_EXEMPT) == 0;
++#if defined(CODEGEN_TARGET_A64)
++    if (workClocked)
++        return;
++#endif
++    if (workClocked)
++    {
++        static const bool kWorkJitTrace = envFlagEnabled("R_ENGINE_WORK_JIT_TRACE");
++        static const int kWorkJitMax = envIntOrDefault("R_ENGINE_WORK_JIT_MAX", -1);
++        static const int kWorkJitOnly = envIntOrDefault("R_ENGINE_WORK_JIT_ONLY", -1);
++        if (LUAU_UNLIKELY(kWorkJitTrace || kWorkJitMax >= 0 || kWorkJitOnly >= 0))
++        {
++            static int protoCounter = 0;
++            int protoIdx = protoCounter++;
++            if (kWorkJitTrace)
++            {
++                std::fprintf(
++                    stderr,
++                    "[work-jit:proto] idx=%d src=%s fn=%s line=%d size=%d\n",
++                    protoIdx,
++                    proto->source ? getstr(proto->source) : "?",
++                    proto->debugname ? getstr(proto->debugname) : "?",
++                    proto->linedefined,
++                    proto->sizecode
++                );
++            }
++            if ((kWorkJitMax >= 0 && protoIdx >= kWorkJitMax) || (kWorkJitOnly >= 0 && protoIdx != kWorkJitOnly))
++                return;
++        }
++    }
++    (void)compileProtos({}, L, codeGenContext, protos, options, nullptr, nullptr, workClocked);
+ }
+ 
+ void setTieredThreshold(lua_State* L, unsigned int threshold)
+@@ -1493,6 +1670,11 @@ void setTieredLoad(lua_State* L, bool enabled)
+     L->global->tiered_on_load = enabled && L->global->tiered_threshold > 0;
+ }
+ 
++void setWorkClocked(lua_State* L, bool enabled)
++{
++    L->global->tiered_work_clocked = enabled && getCodeGenContext(L) != nullptr;
++}
++
+ static uint8_t userdataRemapperWrap(lua_State* L, const char* str, size_t len)
+ {
+     if (BaseCodeGenContext* codegenCtx = getCodeGenContext(L))
+diff --git a/luau/CodeGen/src/CodeGenLower.h b/luau/CodeGen/src/CodeGenLower.h
+index 777aa1f..d9560ec 100644
+--- a/luau/CodeGen/src/CodeGenLower.h
++++ b/luau/CodeGen/src/CodeGenLower.h
+@@ -22,6 +22,7 @@
+ #include "lstate.h"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <vector>
+ 
+ LUAU_FASTFLAG(DebugCodegenOptSize)
+@@ -349,6 +350,213 @@ inline bool lowerIr(
+     return lowerImpl(logger, build, lowering, ir.function, sortedBlocks, proto ? proto->bytecodeid : 0, options);
+ }
+ 
++inline bool canMoveAcrossWorkBlock(IrCmd cmd)
++{
++    switch (cmd)
++    {
++    case IrCmd::NOP:
++    case IrCmd::SUBSTITUTE:
++    case IrCmd::MARK_USED:
++    case IrCmd::MARK_DEAD:
++    case IrCmd::LOAD_TAG:
++    case IrCmd::LOAD_POINTER:
++    case IrCmd::LOAD_DOUBLE:
++    case IrCmd::LOAD_INT:
++    case IrCmd::LOAD_FLOAT:
++    case IrCmd::LOAD_TVALUE:
++    case IrCmd::LOAD_ENV:
++    case IrCmd::GET_ARR_ADDR:
++    case IrCmd::GET_SLOT_NODE_ADDR:
++    case IrCmd::GET_HASH_NODE_ADDR:
++    case IrCmd::GET_CLOSURE_UPVAL_ADDR:
++    case IrCmd::STORE_TAG:
++    case IrCmd::STORE_EXTRA:
++    case IrCmd::STORE_POINTER:
++    case IrCmd::STORE_DOUBLE:
++    case IrCmd::STORE_INT:
++    case IrCmd::STORE_VECTOR:
++    case IrCmd::STORE_TVALUE:
++    case IrCmd::STORE_SPLIT_TVALUE:
++    case IrCmd::ADD_INT:
++    case IrCmd::SUB_INT:
++    case IrCmd::SEXTI8_INT:
++    case IrCmd::SEXTI16_INT:
++    case IrCmd::ADD_NUM:
++    case IrCmd::SUB_NUM:
++    case IrCmd::MUL_NUM:
++    case IrCmd::DIV_NUM:
++    case IrCmd::IDIV_NUM:
++    case IrCmd::MOD_NUM:
++    case IrCmd::MIN_NUM:
++    case IrCmd::MAX_NUM:
++    case IrCmd::UNM_NUM:
++    case IrCmd::FLOOR_NUM:
++    case IrCmd::CEIL_NUM:
++    case IrCmd::ROUND_NUM:
++    case IrCmd::SQRT_NUM:
++    case IrCmd::ABS_NUM:
++    case IrCmd::SIGN_NUM:
++    case IrCmd::MULADD_NUM:
++    case IrCmd::SELECT_NUM:
++    case IrCmd::SELECT_INT64:
++    case IrCmd::SELECT_VEC:
++    case IrCmd::SELECT_IF_TRUTHY:
++    case IrCmd::ADD_FLOAT:
++    case IrCmd::SUB_FLOAT:
++    case IrCmd::MUL_FLOAT:
++    case IrCmd::DIV_FLOAT:
++    case IrCmd::MIN_FLOAT:
++    case IrCmd::MAX_FLOAT:
++    case IrCmd::UNM_FLOAT:
++    case IrCmd::FLOOR_FLOAT:
++    case IrCmd::CEIL_FLOAT:
++    case IrCmd::SQRT_FLOAT:
++    case IrCmd::ABS_FLOAT:
++    case IrCmd::SIGN_FLOAT:
++    case IrCmd::ADD_VEC:
++    case IrCmd::SUB_VEC:
++    case IrCmd::MUL_VEC:
++    case IrCmd::DIV_VEC:
++    case IrCmd::IDIV_VEC:
++    case IrCmd::UNM_VEC:
++    case IrCmd::MIN_VEC:
++    case IrCmd::MAX_VEC:
++    case IrCmd::FLOOR_VEC:
++    case IrCmd::CEIL_VEC:
++    case IrCmd::ABS_VEC:
++    case IrCmd::DOT_VEC:
++    case IrCmd::EXTRACT_VEC:
++    case IrCmd::TAG_VECTOR:
++    case IrCmd::FLOAT_TO_VEC:
++    case IrCmd::MULADD_VEC:
++    case IrCmd::NOT_ANY:
++    case IrCmd::CMP_ANY: // excluded below (kept explicit by omitting)
++        return cmd != IrCmd::CMP_ANY;
++    case IrCmd::CMP_INT:
++    case IrCmd::CMP_INT64:
++    case IrCmd::CMP_SPLIT_TVALUE:
++    case IrCmd::INT_TO_NUM:
++    case IrCmd::INT64_TO_NUM:
++    case IrCmd::UINT_TO_NUM:
++    case IrCmd::UINT_TO_FLOAT:
++    case IrCmd::NUM_TO_INT:
++    case IrCmd::NUM_TO_INT64:
++    case IrCmd::NUM_TO_UINT:
++    case IrCmd::FLOAT_TO_NUM:
++    case IrCmd::NUM_TO_FLOAT:
++    case IrCmd::GET_UPVALUE:
++    case IrCmd::SET_UPVALUE:
++    case IrCmd::TABLE_LEN:
++    case IrCmd::STRING_LEN:
++    case IrCmd::GET_TYPE:
++    case IrCmd::BARRIER_OBJ:
++    case IrCmd::BARRIER_TABLE_BACK:
++    case IrCmd::BARRIER_TABLE_FORWARD:
++    case IrCmd::SET_SAVEDPC:
++    case IrCmd::BITAND_UINT:
++    case IrCmd::BITXOR_UINT:
++    case IrCmd::BITOR_UINT:
++    case IrCmd::BITNOT_UINT:
++    case IrCmd::BITLSHIFT_UINT:
++    case IrCmd::BITRSHIFT_UINT:
++    case IrCmd::BITARSHIFT_UINT:
++    case IrCmd::BITLROTATE_UINT:
++    case IrCmd::BITRROTATE_UINT:
++    case IrCmd::BITCOUNTLZ_UINT:
++    case IrCmd::BITCOUNTRZ_UINT:
++    case IrCmd::BYTESWAP_UINT:
++    case IrCmd::BITAND_INT64:
++    case IrCmd::BITXOR_INT64:
++    case IrCmd::BITOR_INT64:
++    case IrCmd::BITNOT_INT64:
++    case IrCmd::BITLSHIFT_INT64:
++    case IrCmd::BITRSHIFT_INT64:
++    case IrCmd::BITARSHIFT_INT64:
++    case IrCmd::BITLROTATE_INT64:
++    case IrCmd::BITRROTATE_INT64:
++    case IrCmd::BITCOUNTLZ_INT64:
++    case IrCmd::BITCOUNTRZ_INT64:
++    case IrCmd::BYTESWAP_INT64:
++        return true;
++    default:
++        return false;
++    }
++}
++
++inline void coalesceAndPrepareWorkBlocks(IrBuilder& ir, const std::vector<uint32_t>& sortedBlocks)
++{
++    IrFunction& function = ir.function;
++    if (!function.workClocked)
++        return;
++
++    std::vector<IrWorkBlock> compacted;
++    compacted.reserve(function.workBlocks.size());
++
++    for (uint32_t blockIdx : sortedBlocks)
++    {
++        IrBlock& block = function.blocks[blockIdx];
++        if (block.kind == IrBlockKind::Dead)
++            continue;
++
++        uint32_t prevInstIdx = kInvalidInstIdx;
++        uint32_t prevCompactIdx = ~0u;
++
++        for (uint32_t index = block.start; index <= block.finish; ++index)
++        {
++            IrInst& inst = function.instructions[index];
++            if (inst.cmd == IrCmd::ADD_WORK_BLOCK)
++            {
++                const IrWorkBlock& cur = function.workBlocks[function.uintOp(OP_A(inst))];
++
++                if (prevInstIdx != kInvalidInstIdx && compacted[prevCompactIdx].endPc == cur.startPc)
++                {
++                    // Coalesce previous ADD_WORK_BLOCK forward into current one
++                    IrWorkBlock& merged = compacted[prevCompactIdx];
++                    merged.endPc = cur.endPc;
++                    for (const IrWorkOpPair& p : cur.pairs)
++                    {
++                        bool found = false;
++                        for (IrWorkOpPair& mp : merged.pairs)
++                        {
++                            if (mp.op == p.op)
++                            {
++                                mp.count += p.count;
++                                found = true;
++                                break;
++                            }
++                        }
++                        if (!found)
++                            merged.pairs.push_back(p);
++                    }
++                    kill(function, function.instructions[prevInstIdx]);
++                    OP_A(inst) = ir.constUint(prevCompactIdx);
++                    prevInstIdx = index;
++                }
++                else
++                {
++                    uint32_t newIdx = uint32_t(compacted.size());
++                    IrWorkBlock copy = cur;
++                    copy.coldBlockIdx = newIdx;
++                    compacted.push_back(std::move(copy));
++                    OP_A(inst) = ir.constUint(newIdx);
++                    prevInstIdx = index;
++                    prevCompactIdx = newIdx;
++                }
++            }
++            else if (prevInstIdx != kInvalidInstIdx && !canMoveAcrossWorkBlock(inst.cmd))
++            {
++                prevInstIdx = kInvalidInstIdx;
++                prevCompactIdx = ~0u;
++            }
++        }
++    }
++
++    function.workBlocks = std::move(compacted);
++    function.coldBlockCount = uint32_t(function.workBlocks.size());
++    if (function.coldBlockCount > 0)
++        function.coldBlocks = static_cast<uint8_t*>(std::calloc(function.coldBlockCount, 1));
++}
++
+ template<typename AssemblyBuilder>
+ inline bool lowerFunction(
+     IrBuilder& ir,
+@@ -431,6 +639,8 @@ inline bool lowerFunction(
+ 
+     std::vector<uint32_t> sortedBlocks = getSortedBlockOrder(ir.function);
+ 
++    coalesceAndPrepareWorkBlocks(ir, sortedBlocks);
++
+     // In order to allocate registers during lowering, we need to know where instruction results are last used
+     updateLastUseLocations(ir.function, sortedBlocks);
+ 
+diff --git a/luau/CodeGen/src/CodeGenUtils.cpp b/luau/CodeGen/src/CodeGenUtils.cpp
+index 2582b66..91703c9 100644
+--- a/luau/CodeGen/src/CodeGenUtils.cpp
++++ b/luau/CodeGen/src/CodeGenUtils.cpp
+@@ -13,11 +13,14 @@
+ #include "lgc.h"
+ #include "lmem.h"
+ #include "lnumutils.h"
++#include "lprofile.h"
+ #include "lstate.h"
+ #include "lstring.h"
+ #include "ltable.h"
+ #include "ludata.h"
+ 
++#include <cstdio>
++#include <cstdlib>
+ #include <string.h>
+ 
+ LUAU_FASTFLAG(LuauRuntimeFeedback)
+@@ -46,7 +49,7 @@ LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
+ 
+ #define VM_PATCH_C(pc, slot) *const_cast<Instruction*>(pc) = ((uint8_t(slot) << 24) | (0x00ffffffu & *(pc)))
+ #define VM_PATCH_E(pc, slot) *const_cast<Instruction*>(pc) = ((uint32_t(slot) << 8) | (0x000000ffu & *(pc)))
+-#define VM_PATCH_OP(pc, op) *const_cast<Instruction*>(pc) = (uint8_t(op) | (0xffffff00u & *(pc)))
++#define VM_PATCH_OP(pc, op) *const_cast<Instruction*>(pc) = (uint8_t(op) | (0xffffff80u & *(pc)))
+ #define VM_PATCH_AUX_SLOT(pc, k, slot) *const_cast<Instruction*>(pc) = ((k) | (uint32_t(slot) << 16))
+ 
+ #define VM_INTERRUPT() \
+@@ -200,8 +203,19 @@ void forgPrepXnextFallback(lua_State* L, TValue* ra, int pc)
+     }
+ }
+ 
++static bool workJitTraceEnabled()
++{
++    static const bool enabled = []() {
++        const char* value = std::getenv("R_ENGINE_WORK_JIT_TRACE");
++        return value != nullptr && value[0] != '\0' && (value[0] != '0' || value[1] != '\0');
++    }();
++    return enabled;
++}
++
+ Closure* callProlog(lua_State* L, TValue* ra, StkId argtop, int nresults)
+ {
++    Proto* caller = L->ci->p;
++
+     // slow-path: not a function call
+     if (LUAU_UNLIKELY(!ttisfunction(ra)))
+     {
+@@ -213,7 +227,68 @@ Closure* callProlog(lua_State* L, TValue* ra, StkId argtop, int nresults)
+ 
+     // The actual callee owns this tag, so inherited globals, aliases and argument
+     // side effects retain ordinary CALL semantics without trusting safeenv.
+-    if (ccl->builtin != 0)
++    // Skip when work-counting a work-clocked non-exempt script caller so C-call and cold accounting match the interpreter.
++    bool callerWorkClocked = (caller->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff;
++    if (LUAU_UNLIKELY(workJitTraceEnabled()) && callerWorkClocked && (caller->flags & LUAU_PROTO_WORK_EXEMPT) == 0 &&
++        L->ci->savedpc >= caller->code + 4)
++    {
++        int pcCall = int((L->ci->savedpc - 1) - caller->code);
++        int prevOp = pcCall >= 2 ? LUAU_INSN_OP(caller->code[pcCall - 2]) : -1;
++        if (prevOp == LOP_GETIMPORT)
++        {
++            int fcOp1 = pcCall >= 3 ? LUAU_INSN_OP(caller->code[pcCall - 3]) : -1;
++            int fcOp2 = pcCall >= 4 ? LUAU_INSN_OP(caller->code[pcCall - 4]) : -1;
++            bool isFc = (fcOp1 == LOP_FASTCALL || fcOp1 == LOP_FASTCALL1 || fcOp2 == LOP_FASTCALL2 || fcOp2 == LOP_FASTCALL2K ||
++                         fcOp2 == LOP_FASTCALL3 || fcOp1 == LOP_FASTPCALL);
++            if (isFc)
++            {
++                static const Proto* seenProto[64];
++                static int seenPc[64];
++                static uint64_t seenCount[64];
++                static int seenLen = 0;
++                int idx = -1;
++                for (int k = 0; k < seenLen; ++k)
++                {
++                    if (seenProto[k] == caller && seenPc[k] == pcCall)
++                    {
++                        idx = k;
++                        break;
++                    }
++                }
++                if (idx < 0 && seenLen < 64)
++                {
++                    idx = seenLen++;
++                    seenProto[idx] = caller;
++                    seenPc[idx] = pcCall;
++                    seenCount[idx] = 0;
++                    int bfid = (fcOp1 == LOP_FASTCALL || fcOp1 == LOP_FASTCALL1 || fcOp1 == LOP_FASTPCALL)
++                                   ? LUAU_INSN_A(caller->code[pcCall - 3])
++                                   : LUAU_INSN_A(caller->code[pcCall - 4]);
++                    std::fprintf(
++                        stderr,
++                        "[work-jit:fc-call] src=%s fn=%s line=%d pc=%d fc1=%d fc2=%d bfid=%d safeenv=%d isC=%d builtin=%d\n",
++                        caller->source ? getstr(caller->source) : "?",
++                        caller->debugname ? getstr(caller->debugname) : "?",
++                        caller->linedefined,
++                        pcCall,
++                        fcOp1,
++                        fcOp2,
++                        bfid,
++                        int(clvalue(L->ci->func)->env->safeenv),
++                        int(ccl->isC),
++                        int(ccl->builtin)
++                    );
++                }
++                if (idx >= 0)
++                {
++                    seenCount[idx]++;
++                    if (seenCount[idx] == 100 || seenCount[idx] == 1000 || seenCount[idx] == 10000)
++                        std::fprintf(stderr, "[work-jit:fc-count] idx=%d pc=%d count=%llu\n", idx, pcCall, (unsigned long long)seenCount[idx]);
++                }
++            }
++        }
++    }
++    if (ccl->builtin != 0 && (!callerWorkClocked || (caller->flags & LUAU_PROTO_WORK_EXEMPT) != 0))
+     {
+         LUAU_ASSERT(ccl->isC && ccl->nupvalues == 0);
+         int nparams = int(argtop - ra - 1);
+@@ -246,6 +321,76 @@ Closure* callProlog(lua_State* L, TValue* ra, StkId argtop, int nresults)
+     // crucially, we can't use ra/argtop after this line
+     luaD_checkstackfornewci(L, ccl->stacksize);
+ 
++    if (!ccl->isC)
++    {
++        Proto* p = ccl->l.p;
++        if (LUAU_UNLIKELY(p->lazychunk != nullptr))
++        {
++            if (callerWorkClocked)
++                luaE_workops(L, ccl)[LOP_NATIVECALL]++;
++            luaV_buildlazyproto(L, p);
++            if (L->global->tiered_on_load || L->global->tiered_work_clocked)
++                p->execcount = 1;
++        }
++
++        if (callerWorkClocked)
++        {
++            if ((caller->flags & LUAU_PROTO_WORK_EXEMPT) == 0 && (p->flags & LUAU_PROTO_WORK_EXEMPT) != 0)
++            {
++                L->global->work.hostcalls++;
++                luaE_workmarkbit(L->global, LUA_WBIT_HOSTCALLS);
++                luaC_coldcall(L, ccl, 1, NULL, caller);
++            }
++            luaC_touch(L, ccl);
++            luaC_touch(L, p);
++        }
++        else if (!L->global->workoff && (p->execflags & PEF_WORK_CLOCKED) != 0)
++        {
++            luaC_touch(L, ccl);
++            luaC_touch(L, p);
++        }
++
++        bool allowWorkClocked = !L->singlestep && !L->global->profilecalls && (!luaP_state || !luaP_stepping(L));
++        if (LUAU_UNLIKELY(
++                allowWorkClocked && !p->execdata && !p->lazychunk && p->codeentry != p->code &&
++                L->global->tiered_threshold > 0 && L->global->tiered_compile != nullptr
++            ))
++        {
++            if (++p->execcount >= L->global->tiered_threshold)
++            {
++                L->global->tiered_compile(L, p);
++                if (!p->execdata)
++                    p->codeentry = p->code;
++            }
++        }
++
++        if (p->exectarget != 0 && p->execdata && (allowWorkClocked || (p->execflags & PEF_WORK_CLOCKED) == 0))
++            ci->flags |= LUA_CALLINFO_NATIVE;
++
++        if (LUAU_UNLIKELY(L->global->profilecalls))
++            luaP_callenter(L);
++    }
++    else if (callerWorkClocked && (caller->flags & LUAU_PROTO_WORK_EXEMPT) == 0)
++    {
++        if (LUAU_UNLIKELY(workJitTraceEnabled()) && L->global->coldon && !testbit(ccl->marked, COLDBIT))
++        {
++            const Instruction* spc = (L->ci - 1)->savedpc;
++            int pcCall = spc > caller->code ? int((spc - 1) - caller->code) : -1;
++            std::fprintf(
++                stderr,
++                "[work-jit:cold-ccall] src=%s line=%d pc=%d name=%s\n",
++                caller->source ? getstr(caller->source) : "?",
++                caller->linedefined,
++                pcCall,
++                ccl->c.debugname ? getstr(ccl->c.debugname) : "?"
++            );
++        }
++        if (luaE_cfunctionkind_fast(ccl) >= LUAE_HOSTCFUNCTION)
++            ci->flags |= LUA_CALLINFO_WORK_CCALL;
++        luaE_workccall(L, ccl);
++        luaC_coldcall(L, ccl, 0, L->base < L->top ? L->base : NULL, caller);
++    }
++
+     return ccl;
+ }
+ 
+@@ -298,12 +443,185 @@ void getImport(lua_State* L, StkId res, unsigned id, unsigned pc)
+     Proto* p = L->ci->p;
+     L->ci->savedpc = p->code + pc;
+ 
++    if ((p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff && (p->flags & LUAU_PROTO_WORK_EXEMPT) == 0)
++    {
++        L->global->work.slowimports++;
++        luaE_workmarkbit(L->global, LUA_WBIT_SLOWIMPORTS);
++    }
++
+     luaV_getimport(L, clvalue(L->ci->func)->env, p->k, res, id, /*propagatenil*/ false);
+ }
+ 
++void coldBlockHit(lua_State* L, uint32_t startPc, uint32_t endPc, uint32_t blkIdx)
++{
++    if (LUAU_UNLIKELY(workJitTraceEnabled()))
++    {
++        uint64_t before = L->global->work.coldcode;
++        luaC_coldblock(L, clvalue(L->ci->func), L->ci->p, startPc, endPc, blkIdx);
++        if (L->global->work.coldcode != before)
++        {
++            Proto* p = L->ci->p;
++            std::fprintf(
++                stderr,
++                "[work-jit:cold-block] src=%s line=%d pc=%u..%u blk=%u delta=%llu\n",
++                p->source ? getstr(p->source) : "?",
++                p->linedefined,
++                startPc,
++                endPc,
++                blkIdx,
++                (unsigned long long)(L->global->work.coldcode - before)
++            );
++        }
++        return;
++    }
++    luaC_coldblock(L, clvalue(L->ci->func), L->ci->p, startPc, endPc, blkIdx);
++}
++
++const TString* getTypeofNameStr(lua_State* L, const TValue* o)
++{
++    global_State* g = L->global;
++    if (g->typeofnames && (ttistable(o) || ttisuserdata(o)))
++    {
++        const TValue* name = luaH_get(g->typeofnames, o);
++        if (ttisstring(name))
++            return tsvalue(name);
++    }
++    if (g->vectortypename && ttisvector(o))
++        return g->vectortypename;
++    return luaT_objtypenamestr(L, o);
++}
++
++template<TMS tm>
++static void doArithHelper(lua_State* L, StkId ra, const TValue* rb, const TValue* rc)
++{
++    Proto* p = L->ci->p;
++    if ((p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff && L->ci->savedpc > p->code)
++    {
++        int op = LUAU_INSN_OP(*(L->ci->savedpc - 1));
++        if constexpr (tm == TM_ADD || tm == TM_SUB)
++        {
++            if (op == (tm == TM_ADD ? LOP_ADD : LOP_SUB) && ttisuserdata(rb))
++            {
++                const TValue* fn = luaT_gettmbyobj(L, rb, tm);
++                if (fn && ttisfunction(fn) && clvalue(fn)->isC)
++                {
++                    LUAU_ASSERT(L->top + 3 < L->stack + L->stacksize);
++                    StkId top = L->top;
++                    setobj2s(L, top + 0, fn);
++                    setobj2s(L, top + 1, rb);
++                    setobj2s(L, top + 2, rc);
++                    L->top = top + 3;
++                    luaV_callTM(L, 2, int(ra - L->base));
++                    return;
++                }
++            }
++        }
++        else if constexpr (tm == TM_MUL || tm == TM_DIV || tm == TM_IDIV)
++        {
++            const bool isReg = (op == (tm == TM_MUL ? LOP_MUL : tm == TM_DIV ? LOP_DIV : LOP_IDIV));
++            const bool isK = (op == (tm == TM_MUL ? LOP_MULK : tm == TM_DIV ? LOP_DIVK : LOP_IDIVK));
++            if (isReg || isK)
++            {
++                const TValue* rbc = (isReg && ttisnumber(rb)) ? rc : rb;
++                if (ttisuserdata(rbc))
++                {
++                    const TValue* fn = luaT_gettmbyobj(L, rbc, tm);
++                    if (fn && ttisfunction(fn) && clvalue(fn)->isC)
++                    {
++                        LUAU_ASSERT(L->top + 3 < L->stack + L->stacksize);
++                        StkId top = L->top;
++                        setobj2s(L, top + 0, fn);
++                        setobj2s(L, top + 1, rb);
++                        setobj2s(L, top + 2, rc);
++                        L->top = top + 3;
++                        luaV_callTM(L, 2, int(ra - L->base));
++                        return;
++                    }
++                }
++            }
++        }
++        else if constexpr (tm == TM_UNM)
++        {
++            if (op == LOP_MINUS && ttisuserdata(rb))
++            {
++                const TValue* fn = luaT_gettmbyobj(L, rb, TM_UNM);
++                if (fn && ttisfunction(fn) && clvalue(fn)->isC)
++                {
++                    LUAU_ASSERT(L->top + 2 < L->stack + L->stacksize);
++                    StkId top = L->top;
++                    setobj2s(L, top + 0, fn);
++                    setobj2s(L, top + 1, rb);
++                    L->top = top + 2;
++                    luaV_callTM(L, 1, int(ra - L->base));
++                    return;
++                }
++            }
++        }
++    }
++
++    luaV_doarithimpl<tm>(L, ra, rb, rc);
++}
++
++void doArithAdd(lua_State* L, StkId ra, const TValue* rb, const TValue* rc)
++{
++    doArithHelper<TM_ADD>(L, ra, rb, rc);
++}
++
++void doArithSub(lua_State* L, StkId ra, const TValue* rb, const TValue* rc)
++{
++    doArithHelper<TM_SUB>(L, ra, rb, rc);
++}
++
++void doArithMul(lua_State* L, StkId ra, const TValue* rb, const TValue* rc)
++{
++    doArithHelper<TM_MUL>(L, ra, rb, rc);
++}
++
++void doArithDiv(lua_State* L, StkId ra, const TValue* rb, const TValue* rc)
++{
++    doArithHelper<TM_DIV>(L, ra, rb, rc);
++}
++
++void doArithIdiv(lua_State* L, StkId ra, const TValue* rb, const TValue* rc)
++{
++    doArithHelper<TM_IDIV>(L, ra, rb, rc);
++}
++
++void doArithUnm(lua_State* L, StkId ra, const TValue* rb, const TValue* rc)
++{
++    doArithHelper<TM_UNM>(L, ra, rb, rc);
++}
++
++int equalVal(lua_State* L, const TValue* t1, const TValue* t2)
++{
++    if ((L->ci->p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff && ttisuserdata(t1) && ttisuserdata(t2) &&
++        uvalue(t1)->metatable == uvalue(t2)->metatable)
++    {
++        const TValue* fn = fasttm(L, uvalue(t1)->metatable, TM_EQ);
++        if (!fn)
++            return uvalue(t1) == uvalue(t2);
++        if (ttisfunction(fn) && clvalue(fn)->isC)
++        {
++            LUAU_ASSERT(L->top + 3 < L->stack + L->stacksize);
++            StkId top = L->top;
++            setobj2s(L, top + 0, fn);
++            setobj2s(L, top + 1, t1);
++            setobj2s(L, top + 2, t2);
++            int res = int(top - L->base);
++            L->top = top + 3;
++            luaV_callTM(L, 2, res);
++            return !l_isfalse(&L->base[res]);
++        }
++    }
++
++    return luaV_equalval(L, t1, t2);
++}
++
+ // Extracted as-is from lvmexecute.cpp with the exception of control flow (reentry) and removed interrupts/savedpc
+ Closure* callFallback(lua_State* L, StkId ra, StkId argtop, int nresults)
+ {
++    Proto* caller = L->ci->p;
++
+     // slow-path: not a function call
+     if (LUAU_UNLIKELY(!ttisfunction(ra)))
+     {
+@@ -332,10 +650,21 @@ Closure* callFallback(lua_State* L, StkId ra, StkId argtop, int nresults)
+ 
+     LUAU_ASSERT(ci->top <= L->stack_last);
+ 
++    bool callerWorkClocked = (caller->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff;
++
+     if (!ccl->isC)
+     {
+         Proto* p = ccl->l.p;
+ 
++        if (LUAU_UNLIKELY(p->lazychunk != nullptr))
++        {
++            if (callerWorkClocked)
++                luaE_workops(L, ccl)[LOP_NATIVECALL]++;
++            luaV_buildlazyproto(L, p);
++            if (L->global->tiered_on_load || L->global->tiered_work_clocked)
++                p->execcount = 1;
++        }
++
+         if (FFlag::LuauRuntimeFeedback)
+             p->execcount++;
+ 
+@@ -346,17 +675,58 @@ Closure* callFallback(lua_State* L, StkId ra, StkId argtop, int nresults)
+             setnilvalue(argi++); // complete missing arguments
+         L->top = p->is_vararg ? argi : ci->top;
+ 
++        if (callerWorkClocked)
++        {
++            if ((caller->flags & LUAU_PROTO_WORK_EXEMPT) == 0 && (p->flags & LUAU_PROTO_WORK_EXEMPT) != 0)
++            {
++                L->global->work.hostcalls++;
++                luaE_workmarkbit(L->global, LUA_WBIT_HOSTCALLS);
++                luaC_coldcall(L, ccl, 1, NULL, caller);
++            }
++            luaC_touch(L, ccl);
++            luaC_touch(L, p);
++        }
++        else if (!L->global->workoff && (p->execflags & PEF_WORK_CLOCKED) != 0)
++        {
++            luaC_touch(L, ccl);
++            luaC_touch(L, p);
++        }
++
+         // keep executing new function
+         ci->savedpc = p->code;
+ 
+-        if (LUAU_LIKELY(p->exectarget != 0))
++        bool allowWorkClocked = !L->singlestep && !L->global->profilecalls && (!luaP_state || !luaP_stepping(L));
++        if (LUAU_UNLIKELY(
++                allowWorkClocked && !p->execdata && !p->lazychunk && p->codeentry != p->code &&
++                L->global->tiered_threshold > 0 && L->global->tiered_compile != nullptr
++            ))
++        {
++            if (++p->execcount >= L->global->tiered_threshold)
++            {
++                L->global->tiered_compile(L, p);
++                if (!p->execdata)
++                    p->codeentry = p->code;
++            }
++        }
++
++        if (LUAU_LIKELY(p->exectarget != 0 && p->execdata) && (allowWorkClocked || (p->execflags & PEF_WORK_CLOCKED) == 0))
+             ci->flags = LUA_CALLINFO_NATIVE;
+ 
++        if (LUAU_UNLIKELY(L->global->profilecalls))
++            luaP_callenter(L);
++
+         return ccl;
+     }
+     else
+     {
+         lua_CFunction func = ccl->c.f;
++        if (callerWorkClocked && (caller->flags & LUAU_PROTO_WORK_EXEMPT) == 0)
++        {
++            if (luaE_cfunctionkind_fast(ccl) >= LUAE_HOSTCFUNCTION)
++                ci->flags |= LUA_CALLINFO_WORK_CCALL;
++            luaE_workccall(L, ccl);
++            luaC_coldcall(L, ccl, 0, L->base < L->top ? L->base : NULL, caller);
++        }
+         int n = func(L);
+ 
+         // yield
+@@ -490,6 +860,8 @@ int fastPcallSetup(lua_State* L, StkId ra, int pfid, int nparams, int nresults)
+ {
+     LUAU_ASSERT(pfid == 0 || pfid == 1);
+ 
++    Proto* caller = L->ci->p;
++
+     if (nparams == LUA_MULTRET)
+         nparams = int(L->top - (ra + 1));
+ 
+@@ -497,6 +869,14 @@ int fastPcallSetup(lua_State* L, StkId ra, int pfid, int nparams, int nresults)
+ 
+     int errfunc = pfid; // for current supported functions this happens to match
+ 
++    bool callerWorkClocked = (caller->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff;
++
++    if (callerWorkClocked && (caller->flags & LUAU_PROTO_WORK_EXEMPT) == 0)
++    {
++        L->global->work.ccalls++;
++        luaE_workmarkbit(L->global, LUA_WBIT_CCALLS);
++    }
++
+     L->top = ra + 1 + nparams;
+ 
+     luau_pushhandlerci(L, ra, errfunc, nresults);
+@@ -508,6 +888,24 @@ int fastPcallSetup(lua_State* L, StkId ra, int pfid, int nparams, int nresults)
+     if (pr == PCRLUA)
+     {
+         L->ci->flags |= LUA_CALLINFO_RETURN;
++        if (callerWorkClocked)
++        {
++            Closure* fcl = clvalue(L->ci->func);
++            Proto* p = L->ci->p;
++            if ((p->flags & LUAU_PROTO_WORK_EXEMPT) != 0 && (caller->flags & LUAU_PROTO_WORK_EXEMPT) == 0)
++            {
++                L->global->work.hostcalls++;
++                luaE_workmarkbit(L->global, LUA_WBIT_HOSTCALLS);
++                luaC_coldcall(L, fcl, 1, NULL, caller);
++            }
++            luaC_touch(L, fcl);
++            luaC_touch(L, p);
++        }
++        else if (!L->global->workoff && (L->ci->p->execflags & PEF_WORK_CLOCKED) != 0)
++        {
++            luaC_touch(L, clvalue(L->ci->func));
++            luaC_touch(L, L->ci->p);
++        }
+         return 0;
+     }
+     else if (pr == PCRC)
+@@ -634,6 +1032,14 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId
+                 // then update top
+                 L->top = cip->top;
+ 
++                if ((cl->l.p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff)
++                {
++                    uint64_t* workops = luaE_workops(L, cl);
++                    if (workops[LOP_GETTABLEKS] > 0)
++                        workops[LOP_GETTABLEKS]--;
++                    workops[LOP_GETUDATAKS]++;
++                }
++
+                 return pc;
+             }
+         }
+@@ -642,6 +1048,13 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId
+         VM_PATCH_OP(pc - 2, LOP_GETTABLEKS);
+         VM_PATCH_AUX_SLOT(pc - 1, kidx, 0);
+         aux = kidx;
++        if ((cl->l.p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff)
++        {
++            uint64_t* workops = luaE_workops(L, cl);
++            if (workops[LOP_GETTABLEKS] > 0)
++                workops[LOP_GETTABLEKS]--;
++            workops[LOP_GETUDATAKS]++;
++        }
+     }
+ 
+     TValue* kv = VM_KV(aux);
+@@ -651,6 +1064,8 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId
+     if (ttistable(rb))
+     {
+         LuaTable* h = hvalue(rb);
++        if ((cl->l.p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff)
++            luaC_touch(L, h);
+ 
+         // we ignore the fast path that checks for the cached slot since IrTranslation already checks for it.
+ 
+@@ -846,6 +1261,14 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId
+                 L->top = cip->top;
+                 --L->nCcalls;
+ 
++                if ((cl->l.p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff)
++                {
++                    uint64_t* workops = luaE_workops(L, cl);
++                    if (workops[LOP_SETTABLEKS] > 0)
++                        workops[LOP_SETTABLEKS]--;
++                    workops[LOP_SETUDATAKS]++;
++                }
++
+                 return pc;
+             }
+         }
+@@ -854,6 +1277,13 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId
+         VM_PATCH_OP(pc - 2, LOP_SETTABLEKS);
+         VM_PATCH_AUX_SLOT(pc - 1, kidx, 0);
+         aux = kidx;
++        if ((cl->l.p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff)
++        {
++            uint64_t* workops = luaE_workops(L, cl);
++            if (workops[LOP_SETTABLEKS] > 0)
++                workops[LOP_SETTABLEKS]--;
++            workops[LOP_SETUDATAKS]++;
++        }
+     }
+ 
+     TValue* kv = VM_KV(aux);
+@@ -863,6 +1293,8 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId
+     if (ttistable(rb))
+     {
+         LuaTable* h = hvalue(rb);
++        if ((cl->l.p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff)
++            luaC_touch(L, h);
+ 
+         // we ignore the fast path that checks for the cached slot since IrTranslation already checks for it.
+ 
+@@ -927,7 +1359,21 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
+     StkId ra = VM_REG(LUAU_INSN_A(insn));
+     StkId rb = VM_REG(LUAU_INSN_B(insn));
+     uint32_t aux = *pc++;
+-    TValue* kv = VM_KV(op == LOP_NAMECALLUDATA ? LUAU_INSN_AUX_KV16(aux) : aux);
++    if (op == LOP_NAMECALLUDATA)
++    {
++        uint32_t kidx = LUAU_INSN_AUX_KV16(aux);
++        VM_PATCH_OP(pc - 2, LOP_NAMECALL);
++        VM_PATCH_AUX_SLOT(pc - 1, kidx, 0);
++        aux = kidx;
++        if ((cl->l.p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff)
++        {
++            uint64_t* workops = luaE_workops(L, cl);
++            if (workops[LOP_NAMECALL] > 0)
++                workops[LOP_NAMECALL]--;
++            workops[LOP_NAMECALLUDATA]++;
++        }
++    }
++    TValue* kv = VM_KV(aux);
+     LUAU_ASSERT(ttisstring(kv));
+ 
+     if (ttistable(rb))
+@@ -951,6 +1397,12 @@ const Instruction* executeNAMECALL(lua_State* L, const Instruction* pc, StkId ba
+         LuaTable* mt = ttisuserdata(rb) ? uvalue(rb)->metatable : L->global->mt[ttype(rb)];
+         const TValue* tmi = 0;
+ 
++        if ((L->ci->p->execflags & PEF_WORK_CLOCKED) != 0 && !L->global->workoff && ttisvector(rb) && luaE_interpretedinsn(L))
++        {
++            L->global->work.vectormethods++;
++            luaE_workmarkbit(L->global, LUA_WBIT_VECTORMETHODS);
++        }
++
+         // fast-path: metatable with __namecall
+         if (const TValue* fn = fasttm(L, mt, TM_NAMECALL))
+         {
+diff --git a/luau/CodeGen/src/CodeGenUtils.h b/luau/CodeGen/src/CodeGenUtils.h
+index 0737677..98e6320 100644
+--- a/luau/CodeGen/src/CodeGenUtils.h
++++ b/luau/CodeGen/src/CodeGenUtils.h
+@@ -23,6 +23,16 @@ Udata* newUserdata(lua_State* L, size_t s, int tag);
+ LuauVector* newVector(lua_State* L, double x, double y, double z);
+ 
+ void getImport(lua_State* L, StkId res, unsigned id, unsigned pc);
++void coldBlockHit(lua_State* L, uint32_t startPc, uint32_t endPc, uint32_t blkIdx);
++const TString* getTypeofNameStr(lua_State* L, const TValue* o);
++
++void doArithAdd(lua_State* L, StkId ra, const TValue* rb, const TValue* rc);
++void doArithSub(lua_State* L, StkId ra, const TValue* rb, const TValue* rc);
++void doArithMul(lua_State* L, StkId ra, const TValue* rb, const TValue* rc);
++void doArithDiv(lua_State* L, StkId ra, const TValue* rb, const TValue* rc);
++void doArithIdiv(lua_State* L, StkId ra, const TValue* rb, const TValue* rc);
++void doArithUnm(lua_State* L, StkId ra, const TValue* rb, const TValue* rc);
++int equalVal(lua_State* L, const TValue* t1, const TValue* t2);
+ 
+ #define CALL_FALLBACK_YIELD 1
+ 
+diff --git a/luau/CodeGen/src/EmitCommonX64.cpp b/luau/CodeGen/src/EmitCommonX64.cpp
+index f6c845b..863be33 100644
+--- a/luau/CodeGen/src/EmitCommonX64.cpp
++++ b/luau/CodeGen/src/EmitCommonX64.cpp
+@@ -542,14 +542,12 @@ void emitDispatchLuauCall(AssemblyBuilderX64& build, ModuleHelpers& helpers)
+     // Switch current constants
+     build.mov(rConstants, qword[proto + offsetof(Proto, k)]);
+ 
+-    // Get native function entry
+-    build.mov(rax, qword[proto + offsetof(Proto, exectarget)]);
+-    build.test(rax, rax);
++    // Check if callee frame was marked native by luau_precall / callFallback
++    build.test(dword[ci + offsetof(CallInfo, flags)], LUA_CALLINFO_NATIVE);
+     build.jcc(ConditionX64::Zero, helpers.exitContinueVm);
+ 
+-    // Mark call frame as native
+-    build.or_(dword[ci + offsetof(CallInfo, flags)], LUA_CALLINFO_NATIVE);
+-
++    // Jump to native function entry
++    build.mov(rax, qword[proto + offsetof(Proto, exectarget)]);
+     build.jmp(rax);
+ }
+ 
+diff --git a/luau/CodeGen/src/EmitInstructionX64.cpp b/luau/CodeGen/src/EmitInstructionX64.cpp
+index 19cec9c..89a4c26 100644
+--- a/luau/CodeGen/src/EmitInstructionX64.cpp
++++ b/luau/CodeGen/src/EmitInstructionX64.cpp
+@@ -102,14 +102,12 @@ void emitInstCall(IrRegAllocX64& regs, AssemblyBuilderX64& build, ModuleHelpers&
+         // Switch current constants
+         build.mov(rConstants, qword[proto + offsetof(Proto, k)]);
+ 
+-        // Get native function entry
+-        build.mov(rax, qword[proto + offsetof(Proto, exectarget)]);
+-        build.test(rax, rax);
++        // Check if callProlog permitted native execution for this call frame
++        build.test(dword[ci + offsetof(CallInfo, flags)], LUA_CALLINFO_NATIVE);
+         build.jcc(ConditionX64::Zero, helpers.exitContinueVm);
+ 
+-        // Mark call frame as native
+-        build.mov(dword[ci + offsetof(CallInfo, flags)], LUA_CALLINFO_NATIVE);
+-
++        // Jump to native function entry
++        build.mov(rax, qword[proto + offsetof(Proto, exectarget)]);
+         build.jmp(rax);
+     }
+ 
+diff --git a/luau/CodeGen/src/IrBuilder.cpp b/luau/CodeGen/src/IrBuilder.cpp
+index 164dd0d..5bdf158 100644
+--- a/luau/CodeGen/src/IrBuilder.cpp
++++ b/luau/CodeGen/src/IrBuilder.cpp
+@@ -142,6 +142,101 @@ static void buildArgumentTypeChecks(IrBuilder& build, IrOp entry)
+     }
+ }
+ 
++static bool isPureWorkStraightLineOp(LuauOpcode op, Instruction insn)
++{
++    switch (int(op))
++    {
++    case LOP_NOP:
++    case LOP_LOADNIL:
++    case LOP_LOADN:
++    case LOP_LOADK:
++    case LOP_LOADKX:
++    case LOP_MOVE:
++    case LOP_GETUPVAL:
++    case LOP_SETUPVAL:
++    case LOP_CLOSEUPVALS:
++    case LOP_NOT:
++    case LOP_AND:
++    case LOP_ANDK:
++    case LOP_OR:
++    case LOP_ORK:
++    case LOP_COVERAGE:
++        return true;
++    case LOP_LOADB:
++        return LUAU_INSN_C(insn) == 0;
++    default:
++        return false;
++    }
++}
++
++static bool isPreExitWorkOp(Proto* proto, LuauOpcode op, Instruction insn)
++{
++    switch (int(op))
++    {
++    case LOP_NEWCLASSMEMBER:
++    case LOP_NEWCLASS:
++    case LOP_GETPRIVATEFIELD:
++    case LOP_SETPRIVATEFIELD:
++    case LOP_FORNPREP:
++        return true;
++    case LOP_GETIMPORT:
++        return !ttisnil(&proto->k[LUAU_INSN_D(insn)]);
++    default:
++        return false;
++    }
++}
++
++void IrBuilder::addPendingWorkOp(uint8_t op, uint32_t pcpos, uint32_t nextPc)
++{
++    if (!function.workClocked || op == LOP_CAPTURE)
++        return;
++
++    if (pendingWorkUsed == 0)
++        pendingWorkStartPc = pcpos;
++    pendingWorkEndPc = nextPc;
++
++    if (pendingWorkCounts[op] == 0)
++        pendingWorkOps[pendingWorkUsed++] = op;
++    pendingWorkCounts[op]++;
++}
++
++void IrBuilder::flushPendingWork()
++{
++    if (!function.workClocked || pendingWorkUsed == 0)
++        return;
++
++    IrWorkBlock wb;
++    wb.startPc = pendingWorkStartPc;
++    wb.endPc = pendingWorkEndPc;
++    wb.coldBlockIdx = uint32_t(function.workBlocks.size());
++    wb.pairs.reserve(pendingWorkUsed);
++
++    for (uint32_t k = 0; k < pendingWorkUsed; ++k)
++    {
++        uint8_t op = pendingWorkOps[k];
++        wb.pairs.push_back(IrWorkOpPair{uint16_t(op), pendingWorkCounts[op]});
++        pendingWorkCounts[op] = 0;
++    }
++
++    pendingWorkUsed = 0;
++    pendingWorkStartPc = ~0u;
++    pendingWorkEndPc = ~0u;
++
++    uint32_t idx = uint32_t(function.workBlocks.size());
++    function.workBlocks.push_back(std::move(wb));
++    inst(IrCmd::ADD_WORK_BLOCK, constUint(idx));
++}
++
++void IrBuilder::emitSingleWorkOp(uint8_t op, uint32_t pcpos, uint32_t nextPc)
++{
++    if (!function.workClocked || op == LOP_CAPTURE)
++        return;
++
++    CODEGEN_ASSERT(pendingWorkUsed == 0);
++    addPendingWorkOp(op, pcpos, nextPc);
++    flushPendingWork();
++}
++
+ void IrBuilder::buildFunctionIr(Proto* proto)
+ {
+     function.proto = proto;
+@@ -190,6 +285,7 @@ void IrBuilder::buildFunctionIr(Proto* proto)
+         // Begin new block at this instruction if it was in the bytecode or requested during translation
+         if (instIndexToBlock[i] != kNoAssociatedBlockIndex)
+         {
++            CODEGEN_ASSERT(pendingWorkUsed == 0);
+             IrOp block = blockAtInst(i);
+ 
+             beginBlock(block);
+@@ -211,6 +307,39 @@ void IrBuilder::buildFunctionIr(Proto* proto)
+                 inst(IrCmd::INTERRUPT, constUint(i));
+             }
+ 
++            if (function.workClocked)
++            {
++                // Speculative userdata opcodes backpatch to table/namecall forms on first miss;
++                // bake the steady-state opcode into ADD_WORK_BLOCK and adjust once on backpatch.
++                uint8_t workOp = uint8_t(op);
++                if (int(op) == LOP_GETUDATAKS)
++                    workOp = uint8_t(LOP_GETTABLEKS);
++                else if (int(op) == LOP_SETUDATAKS)
++                    workOp = uint8_t(LOP_SETTABLEKS);
++                else if (int(op) == LOP_NAMECALLUDATA)
++                    workOp = uint8_t(LOP_NAMECALL);
++
++                if (int(op) == LOP_CAPTURE)
++                {
++                    // CAPTURE is data consumed by NEWCLOSURE/DUPCLOSURE, never dispatched in VM
++                }
++                else if (isPreExitWorkOp(proto, op, *pc))
++                {
++                    // Flush ops strictly before i so a vmExit(i) does not double-count i;
++                    // FORNPREP and resolved GETIMPORT emit their own work op after vmExit guards.
++                    flushPendingWork();
++                }
++                else if (isPureWorkStraightLineOp(op, *pc))
++                {
++                    addPendingWorkOp(workOp, uint32_t(i), uint32_t(nexti));
++                }
++                else
++                {
++                    addPendingWorkOp(workOp, uint32_t(i), uint32_t(nexti));
++                    flushPendingWork();
++                }
++            }
++
+             translateInst(op, pc, i);
+ 
+             if (cmdSkipTarget != -1)
+@@ -230,11 +359,16 @@ void IrBuilder::buildFunctionIr(Proto* proto)
+         // If we are going into a new block at the next instruction and it's a fallthrough, jump has to be placed to mark block termination
+         if (i < int(instIndexToBlock.size()) && instIndexToBlock[i] != kNoAssociatedBlockIndex)
+         {
++            if (!inTerminatedBlock)
++                flushPendingWork();
+             if (!isBlockTerminator(function.instructions.back().cmd))
+                 inst(IrCmd::JUMP, blockAtInst(i));
+         }
+     }
+ 
++    if (!inTerminatedBlock)
++        flushPendingWork();
++
+     // Now that all has been generated, compute use counts
+     updateUseCounts(function);
+ 
+@@ -388,7 +522,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
+         translateInstJumpIf(*this, pc, i, /* not_ */ true);
+         break;
+     case LOP_JUMPIFEQ:
+-        if (isDirectCompare(function.proto, pc, i))
++        if (!function.workClocked && isDirectCompare(function.proto, pc, i))
+         {
+             translateInstJumpIfEqShortcut(*this, pc, i, /* not_ */ false);
+ 
+@@ -407,7 +541,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
+         translateInstJumpIfCond(*this, pc, i, IrCondition::Less);
+         break;
+     case LOP_JUMPIFNOTEQ:
+-        if (isDirectCompare(function.proto, pc, i))
++        if (!function.workClocked && isDirectCompare(function.proto, pc, i))
+         {
+             translateInstJumpIfEqShortcut(*this, pc, i, /* not_ */ true);
+ 
+@@ -429,7 +563,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
+         translateInstJumpX(*this, pc, i);
+         break;
+     case LOP_JUMPXEQKNIL:
+-        if (isDirectCompare(function.proto, pc, i))
++        if (!function.workClocked && isDirectCompare(function.proto, pc, i))
+         {
+             translateInstJumpxEqNilShortcut(*this, pc, i);
+ 
+@@ -442,7 +576,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
+         translateInstJumpxEqNil(*this, pc, i);
+         break;
+     case LOP_JUMPXEQKB:
+-        if (isDirectCompare(function.proto, pc, i))
++        if (!function.workClocked && isDirectCompare(function.proto, pc, i))
+         {
+             translateInstJumpxEqBShortcut(*this, pc, i);
+ 
+@@ -455,7 +589,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
+         translateInstJumpxEqB(*this, pc, i);
+         break;
+     case LOP_JUMPXEQKN:
+-        if (isDirectCompare(function.proto, pc, i))
++        if (!function.workClocked && isDirectCompare(function.proto, pc, i))
+         {
+             translateInstJumpxEqNShortcut(*this, pc, i);
+ 
+@@ -468,7 +602,7 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
+         translateInstJumpxEqN(*this, pc, i);
+         break;
+     case LOP_JUMPXEQKS:
+-        if (isDirectCompare(function.proto, pc, i))
++        if (!function.workClocked && isDirectCompare(function.proto, pc, i))
+         {
+             translateInstJumpxEqSShortcut(*this, pc, i);
+ 
+@@ -600,6 +734,12 @@ void IrBuilder::translateInst(LuauOpcode op, const Instruction* pc, int i)
+ 
+             loadAndCheckTag(vmReg(ra), LUA_TNIL, fallback);
+ 
++            if (function.workClocked)
++            {
++                IrOp table = inst(IrCmd::LOAD_POINTER, vmReg(ra + 1));
++                inst(IrCmd::TOUCH_COLD_TABLE, table);
++            }
++
+             inst(IrCmd::FORGLOOP, vmReg(ra), constInt(aux), loopRepeat, loopExit);
+ 
+             beginBlock(fallback);
+diff --git a/luau/CodeGen/src/IrDump.cpp b/luau/CodeGen/src/IrDump.cpp
+index 8cd0972..3f3efc7 100644
+--- a/luau/CodeGen/src/IrDump.cpp
++++ b/luau/CodeGen/src/IrDump.cpp
+@@ -406,6 +406,10 @@ const char* getCmdName(IrCmd cmd)
+         return "CHECK_GC";
+     case IrCmd::UPDATE_COUNTERS:
+         return "UPDATE_COUNTERS";
++    case IrCmd::ADD_WORK_BLOCK:
++        return "ADD_WORK_BLOCK";
++    case IrCmd::TOUCH_COLD_TABLE:
++        return "TOUCH_COLD_TABLE";
+     case IrCmd::BARRIER_OBJ:
+         return "BARRIER_OBJ";
+     case IrCmd::BARRIER_TABLE_BACK:
+diff --git a/luau/CodeGen/src/IrLoweringA64.cpp b/luau/CodeGen/src/IrLoweringA64.cpp
+index ecb7436..120c8ca 100644
+--- a/luau/CodeGen/src/IrLoweringA64.cpp
++++ b/luau/CodeGen/src/IrLoweringA64.cpp
+@@ -2893,6 +2893,10 @@ void IrLoweringA64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
+         build.setLabel(skip);
+         break;
+     }
++    case IrCmd::ADD_WORK_BLOCK:
++    case IrCmd::TOUCH_COLD_TABLE:
++        CODEGEN_ASSERT(!"work-clocked codegen is not implemented for A64");
++        break;
+     case IrCmd::UPDATE_COUNTERS:
+     {
+         const IrCounterSet& counterSet = function.counterSets[uintOp(OP_A(inst))];
+diff --git a/luau/CodeGen/src/IrLoweringX64.cpp b/luau/CodeGen/src/IrLoweringX64.cpp
+index c4c1765..f4e633d 100644
+--- a/luau/CodeGen/src/IrLoweringX64.cpp
++++ b/luau/CodeGen/src/IrLoweringX64.cpp
+@@ -2622,6 +2622,81 @@ void IrLoweringX64::lowerInst(IrInst& inst, uint32_t index, const IrBlock& next)
+     case IrCmd::CHECK_GC:
+         callStepGc(regs, build);
+         break;
++    case IrCmd::ADD_WORK_BLOCK:
++    {
++        const IrWorkBlock& wb = function.workBlocks[uintOp(OP_A(inst))];
++        size_t workOpsBaseOffset =
++            offsetof(global_State, work) + (function.workNative ? offsetof(lua_WorkCounters, nativeops) : offsetof(lua_WorkCounters, ops));
++
++        Label skipWork;
++        {
++            ScopedRegX64 globalReg{regs, SizeX64::qword};
++            build.mov(globalReg.reg, qword[rState + offsetof(lua_State, global)]);
++            build.cmp(byte[globalReg.reg + offsetof(global_State, workoff)], 0);
++            build.jcc(ConditionX64::NotZero, skipWork);
++
++            for (const IrWorkOpPair& p : wb.pairs)
++            {
++                int32_t disp = int32_t(workOpsBaseOffset + size_t(p.op) * sizeof(uint64_t));
++                if (p.count == 1)
++                    build.inc(qword[globalReg.reg + disp]);
++                else
++                    build.add(qword[globalReg.reg + disp], int32_t(p.count));
++            }
++        }
++
++        if (function.coldBlocks != nullptr)
++        {
++            Label warm;
++            {
++                ScopedRegX64 coldReg{regs, SizeX64::qword};
++                build.mov64(coldReg.reg, int64_t(uintptr_t(function.coldBlocks)));
++                build.cmp(byte[coldReg.reg + int32_t(wb.coldBlockIdx)], 0);
++                build.jcc(ConditionX64::NotZero, warm);
++            }
++
++            {
++                ScopedSpills spillGuard(regs);
++
++                IrCallWrapperX64 callWrap(regs, build, index);
++                callWrap.addArgument(SizeX64::qword, rState);
++                callWrap.addArgument(SizeX64::dword, int32_t(wb.startPc));
++                callWrap.addArgument(SizeX64::dword, int32_t(wb.endPc));
++                callWrap.addArgument(SizeX64::dword, int32_t(wb.coldBlockIdx));
++                callWrap.call(qword[rNativeContext + offsetof(NativeContext, coldBlockHit)]);
++            }
++
++            build.setLabel(warm);
++        }
++        build.setLabel(skipWork);
++        break;
++    }
++    case IrCmd::TOUCH_COLD_TABLE:
++    {
++        Label warm;
++        RegisterX64 tbl = regOp(OP_A(inst));
++        build.test(byte[tbl + offsetof(GCheader, marked)], bitmask(COLDBIT));
++        build.jcc(ConditionX64::NotZero, warm);
++
++        {
++            ScopedRegX64 globalReg{regs, SizeX64::qword};
++            build.mov(globalReg.reg, qword[rState + offsetof(lua_State, global)]);
++            build.cmp(byte[globalReg.reg + offsetof(global_State, workoff)], 0);
++            build.jcc(ConditionX64::NotZero, warm);
++        }
++
++        {
++            ScopedSpills spillGuard(regs);
++
++            IrCallWrapperX64 callWrap(regs, build, index);
++            callWrap.addArgument(SizeX64::qword, rState);
++            callWrap.addArgument(SizeX64::qword, tbl, OP_A(inst));
++            callWrap.call(qword[rNativeContext + offsetof(NativeContext, luaC_coldtouch)]);
++        }
++
++        build.setLabel(warm);
++        break;
++    }
+     case IrCmd::UPDATE_COUNTERS:
+     {
+         const IrCounterSet& counterSet = function.counterSets[uintOp(OP_A(inst))];
+diff --git a/luau/CodeGen/src/IrTranslateBuiltins.cpp b/luau/CodeGen/src/IrTranslateBuiltins.cpp
+index 118dbb2..5d1f48b 100644
+--- a/luau/CodeGen/src/IrTranslateBuiltins.cpp
++++ b/luau/CodeGen/src/IrTranslateBuiltins.cpp
+@@ -1103,7 +1103,7 @@ static BuiltinImplResult translateBuiltinVectorMagnitude(
+         IrOp xx = build.inst(IrCmd::MUL_NUM, ax, ax);
+         IrOp yy = build.inst(IrCmd::MUL_NUM, ay, ay);
+         IrOp zz = build.inst(IrCmd::MUL_NUM, az, az);
+-        IrOp sum = build.inst(IrCmd::ADD_NUM, xx, build.inst(IrCmd::ADD_NUM, yy, zz));
++        IrOp sum = build.inst(IrCmd::ADD_NUM, build.inst(IrCmd::ADD_NUM, xx, yy), zz);
+ 
+         IrOp mag = build.inst(IrCmd::SQRT_NUM, sum);
+ 
+@@ -1154,7 +1154,7 @@ static BuiltinImplResult translateBuiltinVectorNormalize(
+         IrOp xx = build.inst(IrCmd::MUL_NUM, ax, ax);
+         IrOp yy = build.inst(IrCmd::MUL_NUM, ay, ay);
+         IrOp zz = build.inst(IrCmd::MUL_NUM, az, az);
+-        IrOp sum = build.inst(IrCmd::ADD_NUM, xx, build.inst(IrCmd::ADD_NUM, yy, zz));
++        IrOp sum = build.inst(IrCmd::ADD_NUM, build.inst(IrCmd::ADD_NUM, xx, yy), zz);
+ 
+         IrOp mag = build.inst(IrCmd::SQRT_NUM, sum);
+         IrOp inv = build.inst(IrCmd::DIV_NUM, build.constDouble(1.0), mag);
+@@ -1280,7 +1280,7 @@ static BuiltinImplResult translateBuiltinVectorDot(IrBuilder& build, int nparams
+         IrOp yy = build.inst(IrCmd::MUL_NUM, ay, by);
+         IrOp zz = build.inst(IrCmd::MUL_NUM, az, bz);
+ 
+-        IrOp sum = build.inst(IrCmd::ADD_NUM, xx, build.inst(IrCmd::ADD_NUM, yy, zz));
++        IrOp sum = build.inst(IrCmd::ADD_NUM, build.inst(IrCmd::ADD_NUM, xx, yy), zz);
+ 
+         build.inst(IrCmd::STORE_DOUBLE, build.vmReg(ra), sum);
+         build.inst(IrCmd::STORE_TAG, build.vmReg(ra), build.constTag(LUA_TNUMBER));
+diff --git a/luau/CodeGen/src/IrTranslation.cpp b/luau/CodeGen/src/IrTranslation.cpp
+index 0bc6a1e..41280e9 100644
+--- a/luau/CodeGen/src/IrTranslation.cpp
++++ b/luau/CodeGen/src/IrTranslation.cpp
+@@ -125,7 +125,7 @@ static void checkArithOperandTag(IrBuilder& build, IrOp& fallback, int reg, uint
+ 
+     IrOp tagOp = build.inst(IrCmd::LOAD_TAG, build.vmReg(reg));
+ 
+-    if (type == (tag == LUA_TNUMBER ? LBC_TYPE_NUMBER : LBC_TYPE_VECTOR))
++    if (!build.function.workClocked && type == (tag == LUA_TNUMBER ? LBC_TYPE_NUMBER : LBC_TYPE_VECTOR))
+     {
+         build.inst(IrCmd::CHECK_TAG, tagOp, build.constTag(tag), build.vmExit(pcpos));
+     }
+@@ -311,7 +311,7 @@ void translateInstJumpIfEqShortcut(IrBuilder& build, const Instruction* pc, int
+             IrCmd::CHECK_TAG,
+             ta,
+             build.constTag(LUA_TNUMBER),
+-            bcTypes.a == LBC_TYPE_NUMBER ? build.vmExit(pcpos) : getInitializedFallback(build, fallback, pcpos)
++            (!build.function.workClocked && bcTypes.a == LBC_TYPE_NUMBER) ? build.vmExit(pcpos) : getInitializedFallback(build, fallback, pcpos)
+         );
+ 
+         IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+@@ -319,7 +319,7 @@ void translateInstJumpIfEqShortcut(IrBuilder& build, const Instruction* pc, int
+             IrCmd::CHECK_TAG,
+             tb,
+             build.constTag(LUA_TNUMBER),
+-            bcTypes.b == LBC_TYPE_NUMBER ? build.vmExit(pcpos) : getInitializedFallback(build, fallback, pcpos)
++            (!build.function.workClocked && bcTypes.b == LBC_TYPE_NUMBER) ? build.vmExit(pcpos) : getInitializedFallback(build, fallback, pcpos)
+         );
+ 
+         IrOp va = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(ra));
+@@ -1269,10 +1269,12 @@ void translateInstLength(IrBuilder& build, const Instruction* pc, int pcpos)
+     IrOp fallback = build.fallbackBlock(pcpos);
+ 
+     IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+-    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), bcTypes.a == LBC_TYPE_TABLE ? build.vmExit(pcpos) : fallback);
++    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), (!build.function.workClocked && bcTypes.a == LBC_TYPE_TABLE) ? build.vmExit(pcpos) : fallback);
+ 
+     // fast-path: table without __len
+     IrOp vb = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
++    if (build.function.workClocked)
++        build.inst(IrCmd::TOUCH_COLD_TABLE, vb);
+     build.inst(IrCmd::CHECK_NO_METATABLE, vb, fallback);
+ 
+     IrOp va = build.inst(IrCmd::TABLE_LEN, vb);
+@@ -1455,7 +1457,10 @@ std::optional<IrOp> translateFastPcall(IrBuilder& build, const Instruction* pc,
+     build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
+ 
+     // In unsafe environment, instead of retrying fastcall at 'pcpos' we side-exit directly to fallback sequence
+-    build.checkSafeEnv(pcpos + getOpLength(opcode));
++    if (build.function.workClocked)
++        build.inst(IrCmd::CHECK_SAFE_ENV, fallback);
++    else
++        build.checkSafeEnv(pcpos + getOpLength(opcode));
+ 
+     build.inst(IrCmd::CHECK_YIELDABLE, fallback);
+ 
+@@ -1546,12 +1551,18 @@ void translateInstForNPrep(IrBuilder& build, const Instruction* pc, int pcpos)
+         IrOp tagStep = build.inst(IrCmd::LOAD_TAG, build.vmReg(ra + 1));
+         build.inst(IrCmd::CHECK_TAG, tagStep, build.constTag(LUA_TNUMBER), build.vmExit(pcpos));
+ 
++        if (build.function.workClocked)
++            build.emitSingleWorkOp(LOP_FORNPREP, uint32_t(pcpos), uint32_t(pcpos + 1));
++
+         IrOp step = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(ra + 1));
+ 
+         build.inst(IrCmd::JUMP_FORN_LOOP_COND, idx, limit, step, loopStart, loopExit);
+     }
+     else
+     {
++        if (build.function.workClocked)
++            build.emitSingleWorkOp(LOP_FORNPREP, uint32_t(pcpos), uint32_t(pcpos + 1));
++
+         double stepN = build.function.doubleOp(stepK);
+ 
+         // Condition to start the loop: step > 0 ? idx <= limit : limit <= idx
+@@ -1569,7 +1580,8 @@ void translateInstForNPrep(IrBuilder& build, const Instruction* pc, int pcpos)
+     // VM places interrupt in FORNLOOP, but that creates a likely spill point for short loops that use loop index as INTERRUPT always spills
+     // We place the interrupt at the beginning of the loop body instead; VM uses FORNLOOP because it doesn't want to waste an extra instruction.
+     // Because loop block may not have been started yet (as it's started when lowering the first instruction!), we need to defer INTERRUPT placement.
+-    build.interruptRequested = true;
++    if (!build.function.workClocked)
++        build.interruptRequested = true;
+ }
+ 
+ void translateInstForNLoop(IrBuilder& build, const Instruction* pc, int pcpos)
+@@ -1586,7 +1598,7 @@ void translateInstForNLoop(IrBuilder& build, const Instruction* pc, int pcpos)
+     // normally, the interrupt is placed at the beginning of the loop body by FORNPREP translation
+     // however, there are rare cases where FORNLOOP might not jump directly to the first loop instruction
+     // we detect this by checking the starting instruction of the loop body from loop information stack
+-    if (repeatJumpTarget != loopInfo.startpc)
++    if (build.function.workClocked || repeatJumpTarget != loopInfo.startpc)
+         build.inst(IrCmd::INTERRUPT, build.constUint(pcpos));
+ 
+     build.inst(IrCmd::CHECK_GC);
+@@ -1704,6 +1716,8 @@ void translateInstForGLoopIpairs(IrBuilder& build, const Instruction* pc, int pc
+     build.inst(IrCmd::CHECK_TAG, tagA, build.constTag(LUA_TNIL), fallback);
+ 
+     IrOp table = build.inst(IrCmd::LOAD_POINTER, build.vmReg(ra + 1));
++    if (build.function.workClocked)
++        build.inst(IrCmd::TOUCH_COLD_TABLE, table);
+     IrOp index = build.inst(IrCmd::LOAD_INT, build.vmReg(ra + 2));
+ 
+     IrOp elemPtr = build.inst(IrCmd::GET_ARR_ADDR, table, index);
+@@ -1760,9 +1774,11 @@ void translateInstGetTableN(IrBuilder& build, const Instruction* pc, int pcpos)
+     IrOp fallback = build.fallbackBlock(pcpos);
+ 
+     IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+-    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), bcTypes.a == LBC_TYPE_TABLE ? build.vmExit(pcpos) : fallback);
++    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), (!build.function.workClocked && bcTypes.a == LBC_TYPE_TABLE) ? build.vmExit(pcpos) : fallback);
+ 
+     IrOp vb = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
++    if (build.function.workClocked)
++        build.inst(IrCmd::TOUCH_COLD_TABLE, vb);
+ 
+     build.inst(IrCmd::CHECK_ARRAY_SIZE, vb, build.constInt(c), fallback);
+     build.inst(IrCmd::CHECK_NO_METATABLE, vb, fallback);
+@@ -1798,9 +1814,11 @@ void translateInstSetTableN(IrBuilder& build, const Instruction* pc, int pcpos)
+     IrOp fallback = build.fallbackBlock(pcpos);
+ 
+     IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+-    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), bcTypes.a == LBC_TYPE_TABLE ? build.vmExit(pcpos) : fallback);
++    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), (!build.function.workClocked && bcTypes.a == LBC_TYPE_TABLE) ? build.vmExit(pcpos) : fallback);
+ 
+     IrOp vb = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
++    if (build.function.workClocked)
++        build.inst(IrCmd::TOUCH_COLD_TABLE, vb);
+ 
+     build.inst(IrCmd::CHECK_ARRAY_SIZE, vb, build.constInt(c), fallback);
+     build.inst(IrCmd::CHECK_NO_METATABLE, vb, fallback);
+@@ -1839,12 +1857,14 @@ void translateInstGetTable(IrBuilder& build, const Instruction* pc, int pcpos)
+     IrOp fallback = build.fallbackBlock(pcpos);
+ 
+     IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+-    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), bcTypes.a == LBC_TYPE_TABLE ? build.vmExit(pcpos) : fallback);
++    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), (!build.function.workClocked && bcTypes.a == LBC_TYPE_TABLE) ? build.vmExit(pcpos) : fallback);
+     IrOp tc = build.inst(IrCmd::LOAD_TAG, build.vmReg(rc));
+-    build.inst(IrCmd::CHECK_TAG, tc, build.constTag(LUA_TNUMBER), bcTypes.b == LBC_TYPE_NUMBER ? build.vmExit(pcpos) : fallback);
++    build.inst(IrCmd::CHECK_TAG, tc, build.constTag(LUA_TNUMBER), (!build.function.workClocked && bcTypes.b == LBC_TYPE_NUMBER) ? build.vmExit(pcpos) : fallback);
+ 
+     // fast-path: table with a number index
+     IrOp vb = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
++    if (build.function.workClocked)
++        build.inst(IrCmd::TOUCH_COLD_TABLE, vb);
+     IrOp vc = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(rc));
+ 
+     IrOp index = build.inst(IrCmd::TRY_NUM_TO_INDEX, vc, fallback);
+@@ -1885,12 +1905,14 @@ void translateInstSetTable(IrBuilder& build, const Instruction* pc, int pcpos)
+     IrOp fallback = build.fallbackBlock(pcpos);
+ 
+     IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+-    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), bcTypes.a == LBC_TYPE_TABLE ? build.vmExit(pcpos) : fallback);
++    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), (!build.function.workClocked && bcTypes.a == LBC_TYPE_TABLE) ? build.vmExit(pcpos) : fallback);
+     IrOp tc = build.inst(IrCmd::LOAD_TAG, build.vmReg(rc));
+-    build.inst(IrCmd::CHECK_TAG, tc, build.constTag(LUA_TNUMBER), bcTypes.b == LBC_TYPE_NUMBER ? build.vmExit(pcpos) : fallback);
++    build.inst(IrCmd::CHECK_TAG, tc, build.constTag(LUA_TNUMBER), (!build.function.workClocked && bcTypes.b == LBC_TYPE_NUMBER) ? build.vmExit(pcpos) : fallback);
+ 
+     // fast-path: table with a number index
+     IrOp vb = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
++    if (build.function.workClocked)
++        build.inst(IrCmd::TOUCH_COLD_TABLE, vb);
+     IrOp vc = build.inst(IrCmd::LOAD_DOUBLE, build.vmReg(rc));
+ 
+     IrOp index = build.inst(IrCmd::TRY_NUM_TO_INDEX, vc, fallback);
+@@ -1927,7 +1949,11 @@ void translateInstGetImport(IrBuilder& build, const Instruction* pc, int pcpos)
+     // GET_CACHED_IMPORT, as the interpreter does, safe or not: native code no longer has to leave
+     CODEGEN_ASSERT(build.function.proto);
+     if (!ttisnil(&build.function.proto->k[k]))
++    {
+         build.checkSafeEnv(pcpos);
++        if (build.function.workClocked)
++            build.emitSingleWorkOp(LOP_GETIMPORT, uint32_t(pcpos), uint32_t(pcpos + 2));
++    }
+ 
+     build.inst(IrCmd::GET_CACHED_IMPORT, build.vmReg(ra), build.vmConst(k), build.constImport(aux), build.constUint(pcpos + 1));
+ }
+@@ -1943,7 +1969,15 @@ void translateInstGetTableKS(IrBuilder& build, const Instruction* pc, int pcpos)
+     int rb = LUAU_INSN_B(*pc);
+ 
+     // TODO: we keep the table access lowering for speculative userdata access instructions until a later date
+-    uint32_t aux = LUAU_INSN_OP(*pc) == LOP_GETUDATAKS ? LUAU_INSN_AUX_KV16(pc[1]) : pc[1];
++    bool isUdata = LUAU_INSN_OP(*pc) == LOP_GETUDATAKS;
++    uint32_t aux = isUdata ? LUAU_INSN_AUX_KV16(pc[1]) : pc[1];
++
++    // Unpatched speculative userdata ops must run executeGETTABLEKS on first hit so backpatch and opcode swap happen even on a table slot-0 hit.
++    if (build.function.workClocked && isUdata)
++    {
++        build.inst(IrCmd::FALLBACK_GETTABLEKS, build.constUint(pcpos), build.vmReg(ra), build.vmReg(rb), build.vmConst(aux));
++        return;
++    }
+ 
+     BytecodeTypes bcTypes = build.function.getBytecodeTypesAt(pcpos);
+     LuauBytecodeType recordedType = FFlag::LuauCodegenRuntimeFeedback ? getRecordedVmRegType(build, bcTypes.a, pcpos, rb) : LBC_TYPE_ANY;
+@@ -1984,15 +2018,25 @@ void translateInstGetTableKS(IrBuilder& build, const Instruction* pc, int pcpos)
+         return;
+     }
+ 
++    bool vectorAccess = bcTypes.a == LBC_TYPE_VECTOR || (FFlag::LuauCodegenRuntimeFeedback && recordedType == LBC_TYPE_VECTOR);
++
++    // Work-clocked userdata access with no host fast path runs the VM's lookup; it comes before the tag load, which
++    // nothing would use (a GETUDATAKS the interpreter backpatched to GETTABLEKS still has the userdata type).
++    if (build.function.workClocked && !vectorAccess && isUserdataBytecodeType(bcTypes.a) && !build.hostHooks.userdataAccess)
++    {
++        build.inst(IrCmd::FALLBACK_GETTABLEKS, build.constUint(pcpos), build.vmReg(ra), build.vmReg(rb), build.vmConst(aux));
++        return;
++    }
++
+     IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+ 
+-    if (bcTypes.a == LBC_TYPE_VECTOR || (FFlag::LuauCodegenRuntimeFeedback && recordedType == LBC_TYPE_VECTOR))
++    if (vectorAccess)
+     {
+         IrOp fallback;
+ 
+         if (FFlag::LuauCodegenRuntimeFeedback)
+         {
+-            if (bcTypes.a == LBC_TYPE_VECTOR)
++            if (!build.function.workClocked && bcTypes.a == LBC_TYPE_VECTOR)
+             {
+                 build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TVECTOR), build.vmExit(pcpos));
+             }
+@@ -2004,6 +2048,11 @@ void translateInstGetTableKS(IrBuilder& build, const Instruction* pc, int pcpos)
+                 recordFallbackTagMismatch(build, fallback, build.vmReg(rb), pcpos, LUA_TVECTOR);
+             }
+         }
++        else if (build.function.workClocked)
++        {
++            fallback = build.fallbackBlock(pcpos);
++            build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TVECTOR), fallback);
++        }
+         else
+         {
+             build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TVECTOR), build.vmExit(pcpos));
+@@ -2080,7 +2129,7 @@ void translateInstGetTableKS(IrBuilder& build, const Instruction* pc, int pcpos)
+             }
+         }
+ 
+-        if (FFlag::LuauCodegenRuntimeFeedback && fallback.kind != IrOpKind::None)
++        if ((FFlag::LuauCodegenRuntimeFeedback || build.function.workClocked) && fallback.kind != IrOpKind::None)
+         {
+             IrOp next = build.blockAtInst(pcpos + 2);
+             FallbackStreamScope scope(build, fallback, next);
+@@ -2111,12 +2160,14 @@ void translateInstGetTableKS(IrBuilder& build, const Instruction* pc, int pcpos)
+ 
+     IrOp fallback = build.fallbackBlock(pcpos);
+ 
+-    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), bcTypes.a == LBC_TYPE_TABLE ? build.vmExit(pcpos) : fallback);
++    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), (!build.function.workClocked && bcTypes.a == LBC_TYPE_TABLE) ? build.vmExit(pcpos) : fallback);
+ 
+     if (FFlag::LuauCodegenRuntimeFeedback && bcTypes.a != LBC_TYPE_TABLE)
+         recordFallbackTagMismatch(build, fallback, build.vmReg(rb), pcpos, LUA_TTABLE);
+ 
+     IrOp vb = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
++    if (build.function.workClocked)
++        build.inst(IrCmd::TOUCH_COLD_TABLE, vb);
+ 
+     IrOp addrSlotEl = build.inst(IrCmd::GET_SLOT_NODE_ADDR, vb, build.constUint(pcpos), build.vmConst(aux));
+ 
+@@ -2138,7 +2189,14 @@ void translateInstSetTableKS(IrBuilder& build, const Instruction* pc, int pcpos)
+     int rb = LUAU_INSN_B(*pc);
+ 
+     // TODO: we keep the table access lowering for speculative userdata access instructions until a later date
+-    uint32_t aux = LUAU_INSN_OP(*pc) == LOP_SETUDATAKS ? LUAU_INSN_AUX_KV16(pc[1]) : pc[1];
++    bool isUdata = LUAU_INSN_OP(*pc) == LOP_SETUDATAKS;
++    uint32_t aux = isUdata ? LUAU_INSN_AUX_KV16(pc[1]) : pc[1];
++
++    if (build.function.workClocked && isUdata)
++    {
++        build.inst(IrCmd::FALLBACK_SETTABLEKS, build.constUint(pcpos), build.vmReg(ra), build.vmReg(rb), build.vmConst(aux));
++        return;
++    }
+ 
+     BytecodeTypes bcTypes = build.function.getBytecodeTypesAt(pcpos);
+     LuauBytecodeType recordedType = FFlag::LuauCodegenRuntimeFeedback ? getRecordedVmRegType(build, bcTypes.a, pcpos, rb) : LBC_TYPE_ANY;
+@@ -2150,6 +2208,13 @@ void translateInstSetTableKS(IrBuilder& build, const Instruction* pc, int pcpos)
+         return;
+     }
+ 
++    // Work-clocked userdata access runs the VM's lookup, with no tag load or entry guard (see translateInstGetTableKS).
++    if (build.function.workClocked && isUserdataBytecodeType(bcTypes.a))
++    {
++        build.inst(IrCmd::FALLBACK_SETTABLEKS, build.constUint(pcpos), build.vmReg(ra), build.vmReg(rb), build.vmConst(aux));
++        return;
++    }
++
+     IrOp tb = build.inst(IrCmd::LOAD_TAG, build.vmReg(rb));
+ 
+     if (isUserdataBytecodeType(bcTypes.a))
+@@ -2162,12 +2227,14 @@ void translateInstSetTableKS(IrBuilder& build, const Instruction* pc, int pcpos)
+ 
+     IrOp fallback = build.fallbackBlock(pcpos);
+ 
+-    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), bcTypes.a == LBC_TYPE_TABLE ? build.vmExit(pcpos) : fallback);
++    build.inst(IrCmd::CHECK_TAG, tb, build.constTag(LUA_TTABLE), (!build.function.workClocked && bcTypes.a == LBC_TYPE_TABLE) ? build.vmExit(pcpos) : fallback);
+ 
+     if (FFlag::LuauCodegenRuntimeFeedback && bcTypes.a != LBC_TYPE_TABLE)
+         recordFallbackTagMismatch(build, fallback, build.vmReg(rb), pcpos, LUA_TTABLE);
+ 
+     IrOp vb = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
++    if (build.function.workClocked)
++        build.inst(IrCmd::TOUCH_COLD_TABLE, vb);
+ 
+     IrOp addrSlotEl = build.inst(IrCmd::GET_SLOT_NODE_ADDR, vb, build.constUint(pcpos), build.vmConst(aux));
+ 
+@@ -2344,6 +2411,12 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
+     bool isUdata = LUAU_INSN_OP(*pc) == LOP_NAMECALLUDATA;
+     uint32_t aux = isUdata ? LUAU_INSN_AUX_KV16(pc[1]) : pc[1];
+ 
++    if (build.function.workClocked && isUdata)
++    {
++        build.inst(IrCmd::FALLBACK_NAMECALL, build.constUint(pcpos), build.vmReg(ra), build.vmReg(rb), build.vmConst(aux));
++        return false;
++    }
++
+     Instruction call = pc[2];
+     CODEGEN_ASSERT(LUAU_INSN_OP(call) == LOP_CALLFB || LUAU_INSN_OP(call) == LOP_CALL);
+ 
+@@ -2395,11 +2468,11 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
+     {
+         IrOp fallback;
+ 
+-        if (bcTypes.a == LBC_TYPE_VECTOR)
++        if (!build.function.workClocked && bcTypes.a == LBC_TYPE_VECTOR)
+         {
+             build.loadAndCheckTag(build.vmReg(rb), LUA_TVECTOR, build.vmExit(pcpos));
+         }
+-        else if (FFlag::LuauCodegenRuntimeFeedback)
++        else if (FFlag::LuauCodegenRuntimeFeedback || build.function.workClocked)
+         {
+             fallback = build.fallbackBlock(pcpos);
+ 
+@@ -2430,7 +2503,7 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
+ 
+         bool full = emitNamecallSequence(build, isUdata, pcpos, ra, rb, aux, nparams, nresults);
+ 
+-        if (FFlag::LuauCodegenRuntimeFeedback && fallback.kind != IrOpKind::None)
++        if ((FFlag::LuauCodegenRuntimeFeedback || build.function.workClocked) && fallback.kind != IrOpKind::None)
+             emitNamecallFallback(build, isUdata, callpc, nextpc, pcpos, ra, rb, aux, nparams, nresults, fallback);
+ 
+         return full;
+@@ -2438,7 +2511,8 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
+ 
+     if (isUserdataBytecodeType(bcTypes.a))
+     {
+-        build.loadAndCheckTag(build.vmReg(rb), LUA_TUSERDATA, build.vmExit(pcpos));
++        if (!build.function.workClocked || build.hostHooks.userdataNamecall)
++            build.loadAndCheckTag(build.vmReg(rb), LUA_TUSERDATA, build.vmExit(pcpos));
+ 
+         if (build.hostHooks.userdataNamecall)
+         {
+@@ -2465,7 +2539,7 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
+     IrOp firstFastPathSuccess = build.block(IrBlockKind::Internal);
+     IrOp secondFastPath = build.block(IrBlockKind::Internal);
+ 
+-    if (bcTypes.a == LBC_TYPE_TABLE)
++    if (!build.function.workClocked && bcTypes.a == LBC_TYPE_TABLE)
+     {
+         build.loadAndCheckTag(build.vmReg(rb), LUA_TTABLE, build.vmExit(pcpos));
+     }
+@@ -2482,6 +2556,8 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
+     }
+ 
+     IrOp table = build.inst(IrCmd::LOAD_POINTER, build.vmReg(rb));
++    if (build.function.workClocked)
++        build.inst(IrCmd::TOUCH_COLD_TABLE, table);
+ 
+     CODEGEN_ASSERT(build.function.proto);
+     IrOp addrNodeEl = build.inst(IrCmd::GET_HASH_NODE_ADDR, table, build.constUint(tsvalue(&build.function.proto->k[aux])->hash));
+@@ -2527,6 +2603,9 @@ bool translateInstNamecall(IrBuilder& build, const Instruction* pc, int pcpos)
+ 
+     build.beginBlock(next);
+ 
++    if (build.function.workClocked)
++        return false;
++
+     build.inst(IrCmd::INTERRUPT, build.constUint(callpc));
+     build.inst(IrCmd::SET_SAVEDPC, build.constUint(nextpc));
+     build.inst(IrCmd::CALL, build.vmReg(callra), build.constInt(nparams), build.constInt(nresults));
+diff --git a/luau/CodeGen/src/IrUtils.cpp b/luau/CodeGen/src/IrUtils.cpp
+index 77dea6a..249f754 100644
+--- a/luau/CodeGen/src/IrUtils.cpp
++++ b/luau/CodeGen/src/IrUtils.cpp
+@@ -360,6 +360,8 @@ IrValueKind getCmdValueKind(IrCmd cmd)
+     case IrCmd::INTERRUPT:
+     case IrCmd::CHECK_GC:
+     case IrCmd::UPDATE_COUNTERS:
++    case IrCmd::ADD_WORK_BLOCK:
++    case IrCmd::TOUCH_COLD_TABLE:
+     case IrCmd::BARRIER_OBJ:
+     case IrCmd::BARRIER_TABLE_BACK:
+     case IrCmd::BARRIER_TABLE_FORWARD:
+diff --git a/luau/CodeGen/src/NativeProtoExecData.cpp b/luau/CodeGen/src/NativeProtoExecData.cpp
+index 3c8af25..4989c97 100644
+--- a/luau/CodeGen/src/NativeProtoExecData.cpp
++++ b/luau/CodeGen/src/NativeProtoExecData.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "Luau/Common.h"
+ 
++#include <cstdlib>
+ #include <new>
+ 
+ namespace Luau
+@@ -10,6 +11,11 @@ namespace Luau
+ namespace CodeGen
+ {
+ 
++NativeProtoExecDataHeader::~NativeProtoExecDataHeader() noexcept
++{
++    std::free(coldBlocks);
++}
++
+ [[nodiscard]] static size_t computeNativeExecDataSize(uint32_t bytecodeInstructionCount, uint32_t extraDataCount) noexcept
+ {
+     return sizeof(NativeProtoExecDataHeader) + (bytecodeInstructionCount * sizeof(uint32_t)) + (extraDataCount * sizeof(uint32_t));
+diff --git a/luau/CodeGen/src/NativeState.cpp b/luau/CodeGen/src/NativeState.cpp
+index dd6a726..d5be05d 100644
+--- a/luau/CodeGen/src/NativeState.cpp
++++ b/luau/CodeGen/src/NativeState.cpp
+@@ -27,16 +27,16 @@ void initFunctions(NativeContext& context)
+ 
+     context.luaV_lessthan = luaV_lessthan;
+     context.luaV_lessequal = luaV_lessequal;
+-    context.luaV_equalval = luaV_equalval;
++    context.luaV_equalval = equalVal;
+ 
+-    context.luaV_doarithadd = luaV_doarithimpl<TM_ADD>;
+-    context.luaV_doarithsub = luaV_doarithimpl<TM_SUB>;
+-    context.luaV_doarithmul = luaV_doarithimpl<TM_MUL>;
+-    context.luaV_doarithdiv = luaV_doarithimpl<TM_DIV>;
+-    context.luaV_doarithidiv = luaV_doarithimpl<TM_IDIV>;
++    context.luaV_doarithadd = doArithAdd;
++    context.luaV_doarithsub = doArithSub;
++    context.luaV_doarithmul = doArithMul;
++    context.luaV_doarithdiv = doArithDiv;
++    context.luaV_doarithidiv = doArithIdiv;
+     context.luaV_doarithmod = luaV_doarithimpl<TM_MOD>;
+     context.luaV_doarithpow = luaV_doarithimpl<TM_POW>;
+-    context.luaV_doarithunm = luaV_doarithimpl<TM_UNM>;
++    context.luaV_doarithunm = doArithUnm;
+ 
+     context.luaV_dolen = luaV_dolen;
+     context.luaV_gettable = luaV_gettable;
+@@ -53,13 +53,15 @@ void initFunctions(NativeContext& context)
+     context.luaC_barrierf = luaC_barrierf;
+     context.luaC_barrierback = luaC_barrierback;
+     context.luaC_step = luaC_step;
++    context.luaC_coldtouch = luaC_coldtouch;
++    context.coldBlockHit = coldBlockHit;
+ 
+     context.luaF_close = luaF_close;
+     context.luaF_findupval = luaF_findupval;
+     context.luaF_newLclosure = luaF_newLclosure;
+ 
+     context.luaT_gettm = luaT_gettm;
+-    context.luaT_objtypenamestr = luaT_objtypenamestr;
++    context.luaT_objtypenamestr = getTypeofNameStr;
+ 
+     context.luaR_tryconstructobject = luaR_tryconstructobject;
+ 
+diff --git a/luau/CodeGen/src/NativeState.h b/luau/CodeGen/src/NativeState.h
+index 750d4ac..aba24a9 100644
+--- a/luau/CodeGen/src/NativeState.h
++++ b/luau/CodeGen/src/NativeState.h
+@@ -56,6 +56,8 @@ struct NativeContext
+     void (*luaC_barrierf)(lua_State* L, GCObject* o, GCObject* v) = nullptr;
+     void (*luaC_barrierback)(lua_State* L, GCObject* o, GCObject** gclist) = nullptr;
+     size_t (*luaC_step)(lua_State* L, bool assist) = nullptr;
++    void (*luaC_coldtouch)(lua_State* L, GCObject* o) = nullptr;
++    void (*coldBlockHit)(lua_State* L, uint32_t startPc, uint32_t endPc, uint32_t blkIdx) = nullptr;
+ 
+     void (*luaF_close)(lua_State* L, StkId level) = nullptr;
+     UpVal* (*luaF_findupval)(lua_State* L, StkId level) = nullptr;
+diff --git a/luau/CodeGen/src/OptimizeConstProp.cpp b/luau/CodeGen/src/OptimizeConstProp.cpp
+index 9d8726c..220b7c6 100644
+--- a/luau/CodeGen/src/OptimizeConstProp.cpp
++++ b/luau/CodeGen/src/OptimizeConstProp.cpp
+@@ -108,7 +108,7 @@ static uint8_t tryGetTagForTypename(std::string_view name, bool forTypeof)
+     if (name == "string")
+         return LUA_TSTRING;
+ 
+-    if (name == "table")
++    if (name == "table" && !forTypeof)
+         return LUA_TTABLE;
+ 
+     if (name == "function")
+@@ -2511,8 +2511,8 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
+         state.forwardBufferStoreToLoad(inst, IrCmd::BUFFER_READF32X4, 16);
+         break;
+     case IrCmd::CHECK_GC:
+-        // It is enough to perform a GC check once in a block
+-        if (state.checkedGc)
++        // It is enough to perform a GC check once in a block (in work-clocked mode, keep every GC check for exact pacing)
++        if (!function.workClocked && state.checkedGc)
+         {
+             kill(function, inst);
+         }
+@@ -2646,48 +2646,57 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
+         break;
+     case IrCmd::ADD_NUM:
+     case IrCmd::SUB_NUM:
+-        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
++        if (!function.workClocked)
+         {
+-            // a + 0.0 and a - (-0.0) can't be folded since the behavior is different for negative zero
+-            // however, a - 0.0 and a + (-0.0) can be folded into a
+-            if (*k == 0.0 && bool(signbit(*k)) == (inst.cmd == IrCmd::ADD_NUM))
+-                substitute(function, inst, OP_A(inst));
+-            else
+-                state.substituteOrRecord(inst, index);
++            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
++            {
++                // a + 0.0 and a - (-0.0) can't be folded since the behavior is different for negative zero
++                // however, a - 0.0 and a + (-0.0) can be folded into a
++                if (*k == 0.0 && bool(signbit(*k)) == (inst.cmd == IrCmd::ADD_NUM))
++                {
++                    substitute(function, inst, OP_A(inst));
++                    break;
++                }
++            }
+         }
+-        else
+-            state.substituteOrRecord(inst, index);
++        state.substituteOrRecord(inst, index);
+         break;
+     case IrCmd::MUL_NUM:
+-        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
++        if (!function.workClocked)
+         {
+-            if (*k == 1.0) // a * 1.0 = a
++            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
+             {
+-                substitute(function, inst, OP_A(inst));
+-                break;
+-            }
++                if (*k == 1.0) // a * 1.0 = a
++                {
++                    substitute(function, inst, OP_A(inst));
++                    break;
++                }
+ 
+-            if (*k == 2.0) // a * 2.0 = a + a
+-                replace(function, block, index, {IrCmd::ADD_NUM, {OP_A(inst), OP_A(inst)}});
+-            else if (*k == -1.0) // a * -1.0 = -a
+-                replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
++                if (*k == 2.0) // a * 2.0 = a + a
++                    replace(function, block, index, {IrCmd::ADD_NUM, {OP_A(inst), OP_A(inst)}});
++                else if (*k == -1.0) // a * -1.0 = -a
++                    replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
++            }
+         }
+ 
+         state.substituteOrRecord(inst, index);
+         break;
+     case IrCmd::DIV_NUM:
+-        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
++        if (!function.workClocked)
+         {
+-            if (*k == 1.0) // a / 1.0 = a
++            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
+             {
+-                substitute(function, inst, OP_A(inst));
+-                break;
+-            }
++                if (*k == 1.0) // a / 1.0 = a
++                {
++                    substitute(function, inst, OP_A(inst));
++                    break;
++                }
+ 
+-            if (*k == -1.0) // a / -1.0 = -a
+-                replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
+-            else if (int exp = 0; frexp(*k, &exp) == 0.5 && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
+-                replace(function, block, index, {IrCmd::MUL_NUM, {OP_A(inst), build.constDouble(1.0 / *k)}});
++                if (*k == -1.0) // a / -1.0 = -a
++                    replace(function, block, index, {IrCmd::UNM_NUM, {OP_A(inst)}});
++                else if (int exp = 0; frexp(*k, &exp) == 0.5 && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
++                    replace(function, block, index, {IrCmd::MUL_NUM, {OP_A(inst), build.constDouble(1.0 / *k)}});
++            }
+         }
+ 
+         state.substituteOrRecord(inst, index);
+@@ -2714,48 +2723,57 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
+         break;
+     case IrCmd::ADD_FLOAT:
+     case IrCmd::SUB_FLOAT:
+-        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
++        if (!function.workClocked)
+         {
+-            // a + 0.0 and a - (-0.0) can't be folded since the behavior is different for negative zero
+-            // however, a - 0.0 and a + (-0.0) can be folded into a
+-            if (float(*k) == 0.0 && bool(signbit(float(*k))) == (inst.cmd == IrCmd::ADD_FLOAT))
+-                substitute(function, inst, OP_A(inst));
+-            else
+-                state.substituteOrRecord(inst, index);
++            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
++            {
++                // a + 0.0 and a - (-0.0) can't be folded since the behavior is different for negative zero
++                // however, a - 0.0 and a + (-0.0) can be folded into a
++                if (float(*k) == 0.0 && bool(signbit(float(*k))) == (inst.cmd == IrCmd::ADD_FLOAT))
++                {
++                    substitute(function, inst, OP_A(inst));
++                    break;
++                }
++            }
+         }
+-        else
+-            state.substituteOrRecord(inst, index);
++        state.substituteOrRecord(inst, index);
+         break;
+     case IrCmd::MUL_FLOAT:
+-        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
++        if (!function.workClocked)
+         {
+-            if (float(*k) == 1.0f) // a * 1.0 = a
++            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
+             {
+-                substitute(function, inst, OP_A(inst));
+-                break;
+-            }
++                if (float(*k) == 1.0f) // a * 1.0 = a
++                {
++                    substitute(function, inst, OP_A(inst));
++                    break;
++                }
+ 
+-            if (float(*k) == 2.0f) // a * 2.0 = a + a
+-                replace(function, block, index, {IrCmd::ADD_FLOAT, {OP_A(inst), OP_A(inst)}});
+-            else if (float(*k) == -1.0f) // a * -1.0 = -a
+-                replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
++                if (float(*k) == 2.0f) // a * 2.0 = a + a
++                    replace(function, block, index, {IrCmd::ADD_FLOAT, {OP_A(inst), OP_A(inst)}});
++                else if (float(*k) == -1.0f) // a * -1.0 = -a
++                    replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
++            }
+         }
+ 
+         state.substituteOrRecord(inst, index);
+         break;
+     case IrCmd::DIV_FLOAT:
+-        if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
++        if (!function.workClocked)
+         {
+-            if (float(*k) == 1.0) // a / 1.0 = a
++            if (std::optional<double> k = function.asDoubleOp(OP_B(inst).kind == IrOpKind::Constant ? OP_B(inst) : state.tryGetValue(OP_B(inst))))
+             {
+-                substitute(function, inst, OP_A(inst));
+-                break;
+-            }
++                if (float(*k) == 1.0) // a / 1.0 = a
++                {
++                    substitute(function, inst, OP_A(inst));
++                    break;
++                }
+ 
+-            if (float(*k) == -1.0) // a / -1.0 = -a
+-                replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
+-            else if (int exp = 0; frexpf(float(*k), &exp) == 0.5f && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
+-                replace(function, block, index, {IrCmd::MUL_FLOAT, {OP_A(inst), build.constDouble(1.0f / float(*k))}});
++                if (float(*k) == -1.0) // a / -1.0 = -a
++                    replace(function, block, index, {IrCmd::UNM_FLOAT, {OP_A(inst)}});
++                else if (int exp = 0; frexpf(float(*k), &exp) == 0.5f && exp >= -1000 && exp <= 1000) // a / 2^k = a * 2^-k
++                    replace(function, block, index, {IrCmd::MUL_FLOAT, {OP_A(inst), build.constDouble(1.0f / float(*k))}});
++            }
+         }
+ 
+         state.substituteOrRecord(inst, index);
+@@ -3067,7 +3085,9 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
+     case IrCmd::NUM_TO_FLOAT:
+         if (IrInst* src = function.asInstOp(OP_A(inst)))
+         {
+-            if (src->cmd == IrCmd::FLOAT_TO_NUM)
++            // (not in work-clocked code: the interpreter's double->float flushes a float32 subnormal to zero in the
++            // engine's float mode, and quiets a signaling NaN)
++            if (src->cmd == IrCmd::FLOAT_TO_NUM && !function.workClocked)
+             {
+                 substitute(function, inst, OP_A(src)); // Skip float->double->float conversion: NUM_TO_FLOAT(FLOAT_TO_NUM(value)) => value
+                 break;
+@@ -3340,6 +3360,8 @@ static void constPropInInst(ConstPropState& state, IrBuilder& build, IrFunction&
+         // While interrupt can observe state and yield/error, interrupt handlers must never change state
+         break;
+     case IrCmd::UPDATE_COUNTERS:
++    case IrCmd::ADD_WORK_BLOCK:
++    case IrCmd::TOUCH_COLD_TABLE:
+         break;
+     case IrCmd::SETLIST:
+         // Find array size information through the pointer stored in the 'B' VM register
+diff --git a/luau/CodeGen/src/lcodegen.cpp b/luau/CodeGen/src/lcodegen.cpp
+index 7ce0ec9..c70bb01 100644
+--- a/luau/CodeGen/src/lcodegen.cpp
++++ b/luau/CodeGen/src/lcodegen.cpp
+@@ -35,3 +35,16 @@ void luau_codegen_set_tiered_load(lua_State* L, int enabled)
+ {
+     Luau::CodeGen::setTieredLoad(L, enabled != 0);
+ }
++
++void luau_codegen_set_work_clocked(lua_State* L, int enabled)
++{
++    Luau::CodeGen::setWorkClocked(L, enabled != 0);
++}
++
++int luau_codegen_is_native(lua_State* L, int idx)
++{
++    const TValue* func = luaA_toobject(L, idx);
++    if (!func || !ttisfunction(func) || clvalue(func)->isC)
++        return 0;
++    return clvalue(func)->l.p->execdata != nullptr;
++}
+diff --git a/luau/VM/src/lgc.cpp b/luau/VM/src/lgc.cpp
+index f9be13c..824a525 100644
+--- a/luau/VM/src/lgc.cpp
++++ b/luau/VM/src/lgc.cpp
+@@ -1697,6 +1697,9 @@ static const uint16_t kColdOverflowSlot = 0xffffu;
+ struct ColdCode
+ {
+     std::vector<int> ran;
++    std::vector<uint32_t> ranBlocks;
++    uint8_t* nativeColdBlocks = nullptr;
++    uint32_t nativeColdBlockCount = 0;
+     size_t active = SIZE_MAX;
+ };
+ 
+@@ -1704,12 +1707,21 @@ struct ColdProtoSlot
+ {
+     Proto* proto = nullptr;
+     std::vector<int> ran;
++    std::vector<uint32_t> ranBlocks;
++    uint8_t* nativeColdBlocks = nullptr;
++    uint32_t nativeColdBlockCount = 0;
+     size_t active = SIZE_MAX;
+     uint32_t lastframe = 0;
+     bool blockopsTried = false;
+     WorkBlockTable* blockops = nullptr;
+ };
+ 
++struct NativeColdBlocks
++{
++    uint8_t* blocks = nullptr;
++    uint32_t count = 0;
++};
++
+ struct ColdState
+ {
+     GCObject** touched = nullptr;
+@@ -1736,8 +1748,20 @@ struct ColdState
+ // state reads only its own slot
+ static const unsigned int kColdSlots = 4096;
+ static ColdState* coldstates[kColdSlots];
++static std::unordered_map<Proto*, NativeColdBlocks> nativeColdRegistry;
+ static std::mutex coldlock;
+ 
++static bool lookupNativeColdBlocks(Proto* p, uint8_t** outBlocks, uint32_t* outCount)
++{
++    std::lock_guard<std::mutex> guard(coldlock);
++    auto it = nativeColdRegistry.find(p);
++    if (it == nativeColdRegistry.end())
++        return false;
++    *outBlocks = it->second.blocks;
++    *outCount = it->second.count;
++    return true;
++}
++
+ // coldon and coldslot sit in padding: the state's size (counted in totalbytes) is the stock one, whatever the release's layout
+ #define LUAI_COLDALIGNUP(x, a) (((x) + (a) - 1) / (a) * (a))
+ #if UINTPTR_MAX > 0xffffffffu
+@@ -1875,6 +1899,9 @@ void luaC_coldprepare(lua_State* L, Proto* p)
+         ColdProtoSlot& s = c->slots[slotId - 1];
+         s.proto = p;
+         s.ran.clear();
++        s.ranBlocks.clear();
++        s.nativeColdBlocks = nullptr;
++        s.nativeColdBlockCount = 0;
+         s.active = SIZE_MAX;
+         s.lastframe = prevLast;
+     }
+@@ -1901,6 +1928,27 @@ void luaC_coldprepare(lua_State* L, Proto* p)
+         }
+     }
+     p->coldslot = slotId;
++    if ((p->execflags & PEF_WORK_CLOCKED) != 0)
++    {
++        uint8_t* blocks = nullptr;
++        uint32_t count = 0;
++        if (lookupNativeColdBlocks(p, &blocks, &count) && blocks && count > 0)
++        {
++            memset(blocks, 0, count);
++            if (slotId != kColdOverflowSlot)
++            {
++                ColdProtoSlot& s = c->slots[slotId - 1];
++                s.nativeColdBlocks = blocks;
++                s.nativeColdBlockCount = count;
++            }
++            else if (c->overflow)
++            {
++                ColdCode& code = c->overflow->at(p);
++                code.nativeColdBlocks = blocks;
++                code.nativeColdBlockCount = count;
++            }
++        }
++    }
+     for (int pc = 0; pc < p->sizecode;)
+     {
+         int op = LUAU_INSN_OP(p->code[pc]);
+@@ -1956,6 +2004,184 @@ void luaC_coldinstruction(lua_State* L, Closure* cl, const Instruction* pc)
+     }
+ }
+ 
++void luaC_registercoldblocks(lua_State* L, Proto* p, uint8_t* blocks, uint32_t count)
++{
++    if (!p || !blocks || count == 0)
++        return;
++    {
++        std::lock_guard<std::mutex> guard(coldlock);
++        nativeColdRegistry[p] = NativeColdBlocks{blocks, count};
++    }
++    global_State* g = L->global;
++    if (!g->coldslot)
++        return;
++    ColdState* c = coldstates[g->coldslot];
++    uint16_t slotId = p->coldslot;
++    if (slotId != 0 && slotId != kColdOverflowSlot)
++    {
++        ColdProtoSlot& s = c->slots[slotId - 1];
++        if (s.proto == p)
++        {
++            s.nativeColdBlocks = blocks;
++            s.nativeColdBlockCount = count;
++        }
++    }
++    else if (slotId == kColdOverflowSlot && c->overflow)
++    {
++        auto it = c->overflow->find(p);
++        if (it != c->overflow->end())
++        {
++            it->second.nativeColdBlocks = blocks;
++            it->second.nativeColdBlockCount = count;
++        }
++    }
++}
++
++void luaC_unregistercoldblocks(lua_State* L, Proto* p)
++{
++    if (!p)
++        return;
++    {
++        std::lock_guard<std::mutex> guard(coldlock);
++        nativeColdRegistry.erase(p);
++    }
++    global_State* g = L->global;
++    if (!g->coldslot)
++        return;
++    ColdState* c = coldstates[g->coldslot];
++    uint16_t slotId = p->coldslot;
++    if (slotId != 0 && slotId != kColdOverflowSlot)
++    {
++        ColdProtoSlot& s = c->slots[slotId - 1];
++        if (s.proto == p)
++        {
++            s.nativeColdBlocks = nullptr;
++            s.nativeColdBlockCount = 0;
++            s.ranBlocks.clear();
++        }
++    }
++    else if (slotId == kColdOverflowSlot && c->overflow)
++    {
++        auto it = c->overflow->find(p);
++        if (it != c->overflow->end())
++        {
++            it->second.nativeColdBlocks = nullptr;
++            it->second.nativeColdBlockCount = 0;
++            it->second.ranBlocks.clear();
++        }
++    }
++}
++
++void luaC_coldblock(lua_State* L, Closure* cl, Proto* p, uint32_t startPc, uint32_t endPc, uint32_t blkIdx)
++{
++    global_State* g = L->global;
++    if (!g->coldon)
++    {
++        uint8_t* blocks = nullptr;
++        uint32_t count = 0;
++        if (lookupNativeColdBlocks(p, &blocks, &count) && blocks && blkIdx < count)
++            blocks[blkIdx] = 1;
++        return;
++    }
++
++    if (!g->coldslot)
++        return;
++
++    if (p->coldslot == 0)
++    {
++        // Proto was created in the current frame (or is not yet armed for cold code):
++        // match the interpreter, which charges 0 coldcode until luaC_coldprepare runs on a later frame.
++        uint8_t* blocks = nullptr;
++        uint32_t count = 0;
++        if (lookupNativeColdBlocks(p, &blocks, &count) && blocks && blkIdx < count)
++            blocks[blkIdx] = 1;
++        return;
++    }
++
++    uint16_t slotId = p->coldslot;
++    if (slotId == 0)
++        return;
++
++    ColdState* c = coldstates[g->coldslot];
++    uint32_t coldCount = 0;
++    bool first = false;
++
++    if (slotId != kColdOverflowSlot)
++    {
++        ColdProtoSlot& s = c->slots[slotId - 1];
++        first = s.active == SIZE_MAX;
++        if (first)
++        {
++            s.active = c->activeSlots.size();
++            c->activeSlots.push_back(slotId);
++        }
++        if (s.nativeColdBlocks && blkIdx < s.nativeColdBlockCount && s.nativeColdBlocks[blkIdx] == 0)
++        {
++            s.nativeColdBlocks[blkIdx] = 1;
++            s.ranBlocks.push_back(blkIdx);
++        }
++        for (uint32_t pc = startPc; pc < endPc;)
++        {
++            Instruction insn = p->code[pc];
++            int op = LUAU_INSN_OP(insn);
++            if (op == LOP_CAPTURE)
++            {
++                pc += 1;
++                continue;
++            }
++            if (insn & LUAU_INSN_COLD)
++            {
++                p->code[pc] = insn & ~Instruction(LUAU_INSN_COLD);
++                s.ran.push_back(int(pc));
++                coldCount++;
++            }
++            pc += uint32_t(Luau::getOpLength(LuauOpcode(op)));
++        }
++    }
++    else if (c->overflow)
++    {
++        ColdCode& code = c->overflow->at(p);
++        first = code.active == SIZE_MAX;
++        if (first)
++        {
++            code.active = c->activeOverflow.size();
++            c->activeOverflow.push_back(p);
++        }
++        if (code.nativeColdBlocks && blkIdx < code.nativeColdBlockCount && code.nativeColdBlocks[blkIdx] == 0)
++        {
++            code.nativeColdBlocks[blkIdx] = 1;
++            code.ranBlocks.push_back(blkIdx);
++        }
++        for (uint32_t pc = startPc; pc < endPc;)
++        {
++            Instruction insn = p->code[pc];
++            int op = LUAU_INSN_OP(insn);
++            if (op == LOP_CAPTURE)
++            {
++                pc += 1;
++                continue;
++            }
++            if (insn & LUAU_INSN_COLD)
++            {
++                p->code[pc] = insn & ~Instruction(LUAU_INSN_COLD);
++                code.ran.push_back(int(pc));
++                coldCount++;
++            }
++            pc += uint32_t(Luau::getOpLength(LuauOpcode(op)));
++        }
++    }
++
++    if (coldCount > 0 && luaE_scriptwork(L))
++    {
++        luaC_touch(L, cl);
++        luaC_touch(L, p);
++        if (first)
++            coldrecent(g, obj2gco(p), false);
++        g->work.coldcode += coldCount;
++        luaE_workmarkbit(g, LUA_WBIT_COLDCODE);
++    }
++}
++
+ void luaC_coldtouch(lua_State* L, GCObject* o)
+ {
+     global_State* g = L->global;
+@@ -1996,6 +2222,11 @@ void luaC_coldtouch(lua_State* L, GCObject* o)
+ 
+ void luaC_coldfreed(lua_State* L, Proto* p)
+ {
++    if ((p->execflags & PEF_WORK_CLOCKED) != 0)
++    {
++        std::lock_guard<std::mutex> guard(coldlock);
++        nativeColdRegistry.erase(p);
++    }
+     if (!L->global->coldslot)
+     {
+         p->coldslot = 0;
+@@ -2010,6 +2241,9 @@ void luaC_coldfreed(lua_State* L, Proto* p)
+             c->activeSlots[s.active] = 0;
+         s.proto = nullptr;
+         s.ran.clear();
++        s.ranBlocks.clear();
++        s.nativeColdBlocks = nullptr;
++        s.nativeColdBlockCount = 0;
+         s.active = SIZE_MAX;
+         s.lastframe = 0;
+         s.blockopsTried = false;
+@@ -2166,6 +2400,13 @@ static void coldclear(lua_State* L, ColdState* c)
+         for (int pc : s.ran)
+             p->code[pc] |= LUAU_INSN_COLD;
+         s.ran.clear();
++        if (s.nativeColdBlocks)
++        {
++            for (uint32_t bi : s.ranBlocks)
++                if (bi < s.nativeColdBlockCount)
++                    s.nativeColdBlocks[bi] = 0;
++        }
++        s.ranBlocks.clear();
+         s.active = SIZE_MAX;
+     }
+     c->activeSlots.clear();
+@@ -2179,6 +2420,13 @@ static void coldclear(lua_State* L, ColdState* c)
+             for (int pc : code.ran)
+                 p->code[pc] |= LUAU_INSN_COLD;
+             code.ran.clear();
++            if (code.nativeColdBlocks)
++            {
++                for (uint32_t bi : code.ranBlocks)
++                    if (bi < code.nativeColdBlockCount)
++                        code.nativeColdBlocks[bi] = 0;
++            }
++            code.ranBlocks.clear();
+             code.active = SIZE_MAX;
+         }
+         c->activeOverflow.clear();
+diff --git a/luau/VM/src/lgc.h b/luau/VM/src/lgc.h
+index 2686dde..60ed5c8 100644
+--- a/luau/VM/src/lgc.h
++++ b/luau/VM/src/lgc.h
+@@ -176,6 +176,11 @@ LUAI_FUNC void luaC_coldprepare(lua_State* L, Proto* p);
+ LUAI_FUNC void luaC_coldinstruction(lua_State* L, Closure* cl, const Instruction* pc);
+ LUAI_FUNC void luaC_coldfreed(lua_State* L, Proto* p);
+ 
++// Per-block cold-code tracking for work-clocked native code (shares instruction cold bits with interpreter).
++LUAI_FUNC void luaC_registercoldblocks(lua_State* L, Proto* p, uint8_t* blocks, uint32_t count);
++LUAI_FUNC void luaC_unregistercoldblocks(lua_State* L, Proto* p);
++LUAI_FUNC void luaC_coldblock(lua_State* L, Closure* cl, Proto* p, uint32_t startPc, uint32_t endPc, uint32_t blkIdx);
++
+ // Precomputed per-basic-block opcode histograms for deferred workops counting in luau_execute
+ // (allocated outside the Luau GC heap inside ColdProtoSlot so sizeof(Proto) and GC pacing stay unchanged).
+ struct WorkOpPair
+diff --git a/luau/VM/src/lobject.h b/luau/VM/src/lobject.h
+index 2d9b9f8..18cb7c2 100644
+--- a/luau/VM/src/lobject.h
++++ b/luau/VM/src/lobject.h
+@@ -365,8 +365,9 @@ struct FeedbackVectorSlot
+ 
+ enum ProtoExecFlag
+ {
+-    PEF_EXECLOCKED = 1 << 0,  // function will no longer be examined by custom execution
+-    PEF_DEBUGLOCKED = 1 << 1, // bytecode can have breakpoints in it
++    PEF_EXECLOCKED = 1 << 0,   // function will no longer be examined by custom execution
++    PEF_DEBUGLOCKED = 1 << 1,  // bytecode can have breakpoints in it
++    PEF_WORK_CLOCKED = 1 << 2, // native code is instrumented for exact work/cold/FP parity
+ };
+ 
+ /*
+diff --git a/luau/VM/src/lstate.cpp b/luau/VM/src/lstate.cpp
+index bce3b18..a718979 100644
+--- a/luau/VM/src/lstate.cpp
++++ b/luau/VM/src/lstate.cpp
+@@ -260,6 +260,7 @@ lua_State* lua_newstate(lua_Alloc allocator, void* ud)
+     g->coldslot = 0;
+     g->tiered_threshold = 0;
+     g->tiered_on_load = false;
++    g->tiered_work_clocked = false;
+     g->tiered_compile = NULL;
+ 
+     g->lastprotoid = 1;
+diff --git a/luau/VM/src/lstate.h b/luau/VM/src/lstate.h
+index abb237e..e3ffd56 100644
+--- a/luau/VM/src/lstate.h
++++ b/luau/VM/src/lstate.h
+@@ -299,6 +299,7 @@ typedef struct global_State
+     uint8_t floatmode; // the float mode the interpreter runs in and native code compiles in (lua_setfloatmode)
+     bool floatchanged; // the outermost interpreter entry changed the thread's mode bits, which floatsaved holds
+     bool tiered_on_load; // whether newly loaded Protos arm for tiered compilation
++    bool tiered_work_clocked; // whether tiered non-exempt Protos compile with exact work-clock and cold instrumentation
+ 
+     GCStats gcstats;
+     uint32_t lastprotoid;
+diff --git a/luau/VM/src/lvmexecute.cpp b/luau/VM/src/lvmexecute.cpp
+index fc24529..ab0971e 100644
+--- a/luau/VM/src/lvmexecute.cpp
++++ b/luau/VM/src/lvmexecute.cpp
+@@ -457,6 +457,76 @@ static void luau_addexeccount(Proto* p, double count)
+     }
+ }
+ 
++static bool luau_can_osr_enter(Proto* p)
++{
++    if (!p->typeinfo)
++        return true;
++
++    const uint8_t* data = p->typeinfo;
++    auto readVarInt = [&]() -> uint32_t
++    {
++        uint32_t result = 0;
++        uint32_t shift = 0;
++        uint8_t byte;
++        do
++        {
++            byte = *data++;
++            result |= uint32_t(byte & 127) << shift;
++            shift += 7;
++        } while (byte & 128);
++        return result;
++    };
++
++    uint32_t typeSize = readVarInt();
++    (void)readVarInt(); // upvalCount
++    (void)readVarInt(); // localCount
++
++    if (typeSize == 0)
++        return true;
++    if (typeSize != uint32_t(2 + p->numparams))
++        return false;
++
++    const uint8_t* args = data + 2;
++    for (int i = 0; i < p->numparams; ++i)
++    {
++        if (args[i] != LBC_TYPE_ANY)
++            return false;
++    }
++    return true;
++}
++
++#define VM_TRY_OSR() \
++    do \
++    { \
++        if (!SingleStep && !ProfileCalls && LUAU_UNLIKELY(L->global->tiered_threshold > 0)) \
++        { \
++            Proto* osrp = L->ci->p; \
++            if (LUAU_UNLIKELY(!osrp->execdata && !osrp->lazychunk && osrp->codeentry != osrp->code && L->global->tiered_compile)) \
++            { \
++                if (++osrp->execcount >= 64) \
++                { \
++                    L->global->tiered_compile(L, osrp); \
++                    if (osrp->execdata && osrp->exectarget != 0) \
++                    { \
++                        if (luau_can_osr_enter(osrp)) \
++                        { \
++                            L->ci->flags |= LUA_CALLINFO_NATIVE; \
++                            L->ci->savedpc = pc; \
++                            if (L->global->ecb.enter(L, osrp) == 1) \
++                                goto reentry; \
++                            else \
++                                goto exit; \
++                        } \
++                    } \
++                    else \
++                    { \
++                        osrp->codeentry = osrp->code; \
++                    } \
++                } \
++            } \
++        } \
++    } while (0)
++
+ // (ProfileCalls: a host's profile samples calls, lprofile.cpp; without it the CALL paths do not ask)
+ // A cold dispatch returns true after disarming its PC. The outer loop retries it
+ // with fresh interpreter registers, without growing the C stack.
+@@ -519,8 +589,10 @@ static bool luau_execute(lua_State* L)
+     }
+ 
+ #if !(defined(_MSC_VER) && _MSC_VER < 1930)
+-    // (native code runs natively while a profile steps the rest)
+-    if ((L->ci->flags & LUA_CALLINFO_NATIVE) && (!SingleStep || luaP_native(L)))
++    // (native code runs natively while a profile steps the rest; work-clocked native protos bypass under SingleStep/ProfileCalls)
++    if ((L->ci->flags & LUA_CALLINFO_NATIVE) &&
++        (!SingleStep || (luaP_native(L) && (L->ci->p->execflags & PEF_WORK_CLOCKED) == 0)) &&
++        !(ProfileCalls && (L->ci->p->execflags & PEF_WORK_CLOCKED) != 0))
+     {
+         Proto* p = L->ci->p;
+         LUAU_ASSERT(p->execdata);
+@@ -530,6 +602,10 @@ static bool luau_execute(lua_State* L)
+         if (L->global->ecb.enter(L, p) == 0)
+             return false;
+     }
++    else if ((L->ci->flags & LUA_CALLINFO_NATIVE) && (L->ci->p->execflags & PEF_WORK_CLOCKED) != 0)
++    {
++        L->ci->flags &= ~LUA_CALLINFO_NATIVE;
++    }
+ #endif
+ 
+ reentry:
+@@ -1401,7 +1477,10 @@ reentry:
+                     // codeentry may point to NATIVECALL instruction when proto is compiled to native code
+                     // this will result in execution continuing in native code, and is equivalent to if (p->execdata) but has no additional overhead
+                     // note that p->codeentry may point *outside* of p->code..p->code+p->sizecode, but that pointer never gets saved to savedpc.
+-                    pc = (SingleStep && !luaP_native(L)) ? p->code : p->codeentry;
++                    pc = ((SingleStep && (!luaP_native(L) || (p->execflags & PEF_WORK_CLOCKED) != 0 || (!p->execdata && !p->lazychunk))) ||
++                          (ProfileCalls && ((p->execflags & PEF_WORK_CLOCKED) != 0 || (!p->execdata && !p->lazychunk))))
++                             ? p->code
++                             : p->codeentry;
+                     if (CountWork)
+                     {
+                         if ((ccl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && !(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
+@@ -1542,7 +1621,10 @@ reentry:
+                     // codeentry may point to NATIVECALL instruction when proto is compiled to native code
+                     // this will result in execution continuing in native code, and is equivalent to if (p->execdata) but has no additional overhead
+                     // note that p->codeentry may point *outside* of p->code..p->code+p->sizecode, but that pointer never gets saved to savedpc.
+-                    pc = (SingleStep && !luaP_native(L)) ? p->code : p->codeentry;
++                    pc = ((SingleStep && (!luaP_native(L) || (p->execflags & PEF_WORK_CLOCKED) != 0 || (!p->execdata && !p->lazychunk))) ||
++                          (ProfileCalls && ((p->execflags & PEF_WORK_CLOCKED) != 0 || (!p->execdata && !p->lazychunk))))
++                             ? p->code
++                             : p->codeentry;
+                     if (CountWork)
+                     {
+                         if ((ccl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && !(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
+@@ -1659,7 +1741,11 @@ reentry:
+                 LUAU_ASSERT(cip->p != nullptr);
+                 Proto* nextproto = cip->p;
+ 
+-                if (LUAU_UNLIKELY((cip->flags & LUA_CALLINFO_NATIVE) && (!SingleStep || luaP_native(L))))
++                if (LUAU_UNLIKELY(
++                        (cip->flags & LUA_CALLINFO_NATIVE) &&
++                        (!SingleStep || (luaP_native(L) && (nextproto->execflags & PEF_WORK_CLOCKED) == 0)) &&
++                        !(ProfileCalls && (nextproto->execflags & PEF_WORK_CLOCKED) != 0)
++                    ))
+                 {
+                     if (SingleStep)
+                         luaP_nativeenter(L, nextcl);
+@@ -1668,6 +1754,10 @@ reentry:
+                     else
+                         goto exit;
+                 }
++                else if (LUAU_UNLIKELY((cip->flags & LUA_CALLINFO_NATIVE) && (nextproto->execflags & PEF_WORK_CLOCKED) != 0))
++                {
++                    cip->flags &= ~LUA_CALLINFO_NATIVE;
++                }
+ 
+                 // reentry
+                 pc = cip->savedpc;
+@@ -2818,6 +2908,7 @@ reentry:
+                     pc += LUAU_INSN_D(insn);
+                     VM_RESET_BLOCK(pc);
+                     VM_ASSERT_PC(pc);
++                    VM_TRY_OSR();
+                     VM_NEXT();
+                 }
+                 else
+@@ -3000,6 +3091,7 @@ reentry:
+                             pc += LUAU_INSN_D(insn);
+                             VM_RESET_BLOCK(pc);
+                             VM_ASSERT_PC(pc);
++                            VM_TRY_OSR();
+                             VM_NEXT();
+                         }
+ 
+@@ -3022,6 +3114,7 @@ reentry:
+                             pc += LUAU_INSN_D(insn);
+                             VM_RESET_BLOCK(pc);
+                             VM_ASSERT_PC(pc);
++                            VM_TRY_OSR();
+                             VM_NEXT();
+                         }
+ 
+@@ -3119,12 +3212,13 @@ reentry:
+ 
+             VM_CASE(LOP_NATIVECALL)
+             {
++                Proto* p = L->ci->p;
+                 if (DeferWork)
+                 {
+-                    workops[LOP_NATIVECALL]++;
++                    if (p->lazychunk)
++                        workops[LOP_NATIVECALL]++;
+                     blockStart = pc;
+                 }
+-                Proto* p = L->ci->p;
+ 
+                 // a lazy-load stub (luau_loadlazy) or a tiered-JIT proto waiting to warm up
+                 if (LUAU_UNLIKELY(!p->execdata))
+@@ -3133,7 +3227,7 @@ reentry:
+                     {
+                         VM_PROTECT(luaV_buildlazyproto(L, p));
+ 
+-                        if (L->global->tiered_on_load)
++                        if (L->global->tiered_on_load || L->global->tiered_work_clocked)
+                             p->execcount = 1;
+                         L->ci->savedpc = p->code;
+                         pc = p->code;
+@@ -3142,7 +3236,7 @@ reentry:
+                         VM_NEXT();
+                     }
+ 
+-                    if (L->global->tiered_threshold > 0 && L->global->tiered_compile)
++                    if (!SingleStep && !ProfileCalls && L->global->tiered_threshold > 0 && L->global->tiered_compile)
+                     {
+                         if (++p->execcount < L->global->tiered_threshold)
+                         {
+@@ -3164,7 +3258,8 @@ reentry:
+                     }
+                     else
+                     {
+-                        p->codeentry = p->code;
++                        if (!SingleStep && !ProfileCalls)
++                            p->codeentry = p->code;
+                         L->ci->savedpc = p->code;
+                         pc = p->code;
+                         VM_RESET_FRAME(pc);
+@@ -3172,6 +3267,14 @@ reentry:
+                     }
+                 }
+ 
++                if (LUAU_UNLIKELY((SingleStep || ProfileCalls) && (p->execflags & PEF_WORK_CLOCKED) != 0))
++                {
++                    L->ci->savedpc = p->code;
++                    pc = p->code;
++                    VM_RESET_FRAME(pc);
++                    VM_NEXT();
++                }
++
+                 LUAU_ASSERT(p->execdata);
+ 
+                 CallInfo* ci = L->ci;
+@@ -3314,6 +3417,7 @@ reentry:
+                 pc += LUAU_INSN_D(insn);
+                 VM_RESET_BLOCK(pc);
+                 VM_ASSERT_PC(pc);
++                VM_TRY_OSR();
+                 VM_NEXT();
+             }
+ 
+@@ -4102,7 +4206,10 @@ reentry:
+                     Proto* p = L->ci->p;
+ 
+                     // reentry into the call (see LOP_CALL for description of how native calls are handled with 'codeentry')
+-                    pc = (SingleStep && !luaP_native(L)) ? p->code : p->codeentry;
++                    pc = ((SingleStep && (!luaP_native(L) || (p->execflags & PEF_WORK_CLOCKED) != 0 || (!p->execdata && !p->lazychunk))) ||
++                          (ProfileCalls && ((p->execflags & PEF_WORK_CLOCKED) != 0 || (!p->execdata && !p->lazychunk))))
++                             ? p->code
++                             : p->codeentry;
+                     if (CountWork)
+                     {
+                         if ((fcl->l.p->flags & LUAU_PROTO_WORK_EXEMPT) && !(cl->l.p->flags & LUAU_PROTO_WORK_EXEMPT))
+@@ -4486,9 +4593,10 @@ int luau_precall(lua_State* L, StkId func, int nresults)
+ 
+         ci->savedpc = p->code;
+ 
+-        if (p->exectarget != 0 && p->execdata)
++        bool allowWorkClocked = !L->singlestep && !L->global->profilecalls && (!luaP_state || !luaP_stepping(L));
++        if (p->exectarget != 0 && p->execdata && (allowWorkClocked || (p->execflags & PEF_WORK_CLOCKED) == 0))
+             ci->flags = LUA_CALLINFO_NATIVE;
+-        else if (LUAU_UNLIKELY(L->global->tiered_threshold > 0 && !p->execdata && !p->lazychunk && p->codeentry != p->code && L->global->tiered_compile))
++        else if (LUAU_UNLIKELY(allowWorkClocked && L->global->tiered_threshold > 0 && !p->execdata && !p->lazychunk && p->codeentry != p->code && L->global->tiered_compile))
+         {
+             if (++p->execcount >= L->global->tiered_threshold)
+             {
+diff --git a/luau/VM/src/lvmload.cpp b/luau/VM/src/lvmload.cpp
+index a7f870d..6e8df1a 100644
+--- a/luau/VM/src/lvmload.cpp
++++ b/luau/VM/src/lvmload.cpp
+@@ -574,7 +574,9 @@ static void loadProto(
+     for (int j = 0; j < p->sizecode; ++j)
+         p->code[j] = read<uint32_t>(data, size, offset);
+ 
+-    p->codeentry = (L->global->tiered_on_load && (p->flags & LPF_NATIVE_COLD) == 0) ? &kLazyEntryInsn : p->code;
++    p->codeentry = ((L->global->tiered_on_load || (strings.chunk && L->global->tiered_work_clocked)) && (p->flags & LPF_NATIVE_COLD) == 0)
++                       ? &kLazyEntryInsn
++                       : p->code;
+ 
+     const int sizek = readVarInt(data, size, offset);
+     luaP_allockind = LUA_ALLOC_PROTO;
+@@ -1239,7 +1241,13 @@ int luau_loadlazy(lua_State* L, const char* chunkname, const char* data, size_t
+     LUAU_ASSERT(status == LUA_OK || status == LUA_ERRMEM);
+ 
+     if (status == LUA_OK && ctx.result == 2)
++    {
++        bool prevTiered = L->global->tiered_on_load;
++        if (L->global->tiered_work_clocked)
++            L->global->tiered_on_load = true;
+         ctx.result = luau_load(L, chunkname, data, size, env);
++        L->global->tiered_on_load = prevTiered;
++    }
+ 
+     // drop the load's reference: the stubs keep the chunk and the bytecode alive
+     if (ctx.chunk)

@@ -1,0 +1,6 @@
+<roblox version="4">
+	<Item class="Workspace" referent="Workspace"><Properties>
+		<string name="Name">Workspace</string>
+		<token name="PhysicsSteppingMethod">1</token>
+	</Properties></Item>
+</roblox>

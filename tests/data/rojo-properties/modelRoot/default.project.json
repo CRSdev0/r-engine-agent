@@ -1,0 +1,14 @@
+{
+	"name": "Model",
+	"tree": {
+		"$path": "src",
+		"$properties": {
+			"Tags": [
+				"root"
+			]
+		},
+		"$attributes": {
+			"r": 1
+		}
+	}
+}

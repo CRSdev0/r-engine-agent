@@ -1,0 +1,13 @@
+Lighting Lighting
+Lighting .ClockTime = 3
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/O1 Configuration
+ReplicatedStorage/O1 @o = number:1
+ReplicatedStorage/O2 StringValue
+ReplicatedStorage/O2 .Value = "kept"
+ReplicatedStorage/O4 Configuration
+ReplicatedStorage/O4/a StringValue
+ReplicatedStorage/O4/a .Value = "a"
+ReplicatedStorage/O5 Folder
+ReplicatedStorage/O5/Kid BoolValue
+ReplicatedStorage/O5/Kid .Value = false

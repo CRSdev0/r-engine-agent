@@ -1,0 +1,71 @@
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/AttrsE Folder
+ReplicatedStorage/AttrsE @a = number:2
+ReplicatedStorage/AttrsE @v = Vector3:Vector3(1,2,3)
+ReplicatedStorage/AttrsImplicitTyped Folder
+ReplicatedStorage/AttrsImplicitTyped @a = number:1
+ReplicatedStorage/AttrsImplicitTyped @s = string:"x"
+ReplicatedStorage/BCE BrickColorValue
+ReplicatedStorage/BCE .Value = BrickColor(1004)
+ReplicatedStorage/CFE CFrameValue
+ReplicatedStorage/CFE .Value = CFrame(1,2,3,0,-1,0,1,0,0,0,0,1)
+ReplicatedStorage/CapsE Script
+ReplicatedStorage/EnumItemE Part
+ReplicatedStorage/EnumItemE .Material = Enum.Material.Neon
+ReplicatedStorage/EnumItemWrong Part
+ReplicatedStorage/EnumItemWrong .Material = Enum.Material.Neon
+ReplicatedStorage/ImgContentImplicit ImageLabel
+ReplicatedStorage/ImgContentImplicit .ImageContent = Content("rbxassetid://8")
+ReplicatedStorage/ImgContentUri ImageLabel
+ReplicatedStorage/ImgContentUri .ImageContent = Content("rbxassetid://8")
+ReplicatedStorage/ImgE ImageLabel
+ReplicatedStorage/ImgE .SliceCenter = Rect(Vector2(1,2),Vector2(3,4))
+ReplicatedStorage/IntE IntValue
+ReplicatedStorage/IntE .Value = 9007199254740992
+ReplicatedStorage/LabelE TextLabel
+ReplicatedStorage/LabelE .AnchorPoint = Vector2(0.5,0.5)
+ReplicatedStorage/LabelE .Position = UDim2(0.5,0,0,20)
+ReplicatedStorage/LabelE .Size = UDim2(0,100,0.5,-10)
+ReplicatedStorage/LabelE .Text = "e"
+ReplicatedStorage/LabelE .TextXAlignment = Enum.TextXAlignment.Left
+ReplicatedStorage/LabelE .ZIndex = 4
+ReplicatedStorage/LabelFontE TextLabel
+ReplicatedStorage/LabelFontE .FontFace = Font("rbxasset://fonts/families/GothamSSm.json",Enum.FontWeight.Bold,Enum.FontStyle.Italic)
+ReplicatedStorage/MisColorU8 Part
+ReplicatedStorage/MisColorU8 .Color = Color3(0,0,1)
+ReplicatedStorage/MisIntI32 IntValue
+ReplicatedStorage/MisIntI32 .Value = 5
+ReplicatedStorage/MisNumF32 NumberValue
+ReplicatedStorage/MisNumF32 .Value = 0.10000000149011612
+ReplicatedStorage/NumE NumberValue
+ReplicatedStorage/NumE .Value = 0.10000000000000001
+ReplicatedStorage/PE ParticleEmitter
+ReplicatedStorage/PE .Color = ColorSequence(0:Color3(1,0,0),1:Color3(0,0,1))
+ReplicatedStorage/PE .Lifetime = NumberRange(1,2)
+ReplicatedStorage/PE .Rate = 20
+ReplicatedStorage/PE .Size = NumberSequence(0:1:0,1:0.5:0.10000000149011612)
+ReplicatedStorage/PadE UIPadding
+ReplicatedStorage/PadE .PaddingLeft = UDim(0.10000000149011612,0)
+ReplicatedStorage/PadE .PaddingTop = UDim(0,5)
+ReplicatedStorage/PartBC Part
+ReplicatedStorage/PartE Part
+ReplicatedStorage/PartE .Anchored = true
+ReplicatedStorage/PartE .CFrame = CFrame(1,2,3,0,-1,0,1,0,0,0,0,1)
+ReplicatedStorage/PartE .CollisionGroup = "G2"
+ReplicatedStorage/PartE .Color = Color3(0,1,0)
+ReplicatedStorage/PartE .Material = Enum.Material.SmoothPlastic
+ReplicatedStorage/PartE .Size = Vector3(4,5,6)
+ReplicatedStorage/PartE .Transparency = 0.25
+ReplicatedStorage/PartPhysDefault Part
+ReplicatedStorage/PartPhysDefault .CustomPhysicalProperties = nil
+ReplicatedStorage/RayE RayValue
+ReplicatedStorage/RayE .Value = Ray(Vector3(1,2,3),Vector3(0,0,1))
+ReplicatedStorage/SrcE Script
+ReplicatedStorage/SrcE .Source = "print('x')"
+ReplicatedStorage/SrcI ModuleScript
+ReplicatedStorage/SrcI .Source = "return 1"
+ReplicatedStorage/TagsE Folder
+ReplicatedStorage/TagsE #tags = t1,t2
+ReplicatedStorage/UnknownExplicit Part
+ReplicatedStorage/V3E Vector3Value
+ReplicatedStorage/V3E .Value = Vector3(7,8,9)

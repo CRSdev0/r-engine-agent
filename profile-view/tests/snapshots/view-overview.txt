@@ -1,0 +1,40 @@
+ ◆ r-engine profile   ✓ run ok · Fixture.luau · 120 frames · 2.00 s                                Studio work 13.20 ms
+  1 Overview  2 Flame  3 Calls  4 Source  5 Alloc  6 Heap  7 Timeline  8 Caches  9 Issues  d Diff  c Compare
+╭ Studio work ────╮ ╭ work/frame ─────╮ ╭ instructions ───╮ ╭ allocated ──────╮ ╭ reachable at end╮ ╭ collector ───────╮
+│ 13.20 ms        │ │ 0.125 ms        │ │ 40.8K           │ │ 2.63 MB         │ │ 3.50 MB         │ │ 3 cycles         │
+│ startup 3.8% ━━ │ │ max 2.000 ms    │ │ scripts 98.0% ━ │ │ 49.0K objects   │ │ unswept 1.4% ━━ │ │ 640 steps        │
+╰─────────────────╯ ╰─────────────────╯ ╰─────────────────╯ ╰─────────────────╯ ╰─────────────────╯ ╰──────────────────╯
+ ◇ work clock  a fixture's numbers, chosen for the tests  ? more
+ ⚠ profile version 1 (this viewer reads 2): its host time is the wall clock's, its caches' outcomes and pr…
+ ◇ engine  phase steady  100 cloned · 100 destroyed · 100 into the Workspace · 3,000 writes (2,400 changed: 600 moved a
+╭ Work a frame  120 frames · mean 0.121 ms · max 2.000 ms at frame 60 ─────────────────────────────────────────────────╮
+│                                                          █                                                           │
+│                                                          █                                                           │
+│                                                          █                                                           │
+│                                                          █                                                           │
+│ ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂█▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂ │
+│ ■ frames            ■ steady                                                                                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Issues  10 ──────────────────────────────────────────────╮ ╭ Hottest functions  own Studio work · phase steady ──────╮
+│                       cost issue                         │ │   function                    own  share                │
+│ ▌ ○ info     part 42.0 µs… Sort calls: …  Main:20: 42.0… │ │   anonymous  Main:22     4.000 ms  37.7% ██████████████ │
+│   ● warning     not priced Reachable heap grows: +2.50 … │ │   rank  Main:20          3.000 ms  28.3% ██████████▌    │
+│   ● warning     not priced 21.9 KB a frame on …  Main:21 │ │   layout  Main:30        2.000 ms  18.9% ███████        │
+│   ● warning     not priced Tables regrown: lay…  Main:32 │ │   update  Main:10        1.000 ms   9.4% ███▌           │
+│   ● warning     not priced 512 B a frame on av…  Main:32 │ │   __index [C]            0.300 ms   2.8% █              │
+│   ● warning     not priced Collector spikes: 1 frame, w… │ │   sort [C]               0.200 ms   1.9% ▊              │
+│   ● warning     not priced Connections keep growing: +9… │ │                                                         │
+│   ○ info        not priced GETTABLEKS at Main:31 misses… │ │                                                         │
+│   ○ info        not priced Frame spike: frame 60 took 2… │ │                                                         │
+│   ○ info         64.0 µs/f Work below listing floor: 64… │ │                                                         │
+│                                                          │ │                                                         │
+│                                                          │ │                                                         │
+│                                                          │ │                                                         │
+│                                                          │ │                                                         │
+│                                                          │ │                                                         │
+│                                                          │ │                                                         │
+│                                                          │ │                                                         │
+│                                                          │ │                                                         │
+│                                                          │ │                                                         │
+╰──────────────────────────────────────────────────────────╯ ╰ share of Studio work, phase steady ■ <0.1%  0.1% ███ 1% ╯
+ ↑↓ issue  enter open   │   m metric  f scripts  / find  y copy  t theme  ? help  q quit

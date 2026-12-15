@@ -1,0 +1,359 @@
+[session]
+s PerformanceStats
+	s Memory
+		s CoreMemory
+		s PlaceMemory
+			s HttpCache
+			s Instances
+			s Signals
+			s LuaHeap
+			s Script
+			s PhysicsCollision
+			s BaseParts
+			s GraphicsSolidModels
+			s GraphicsHSR
+			s GraphicsMeshParts
+			s GraphicsParticles
+			s GraphicsParts
+			s GraphicsSpatialHash
+			s GraphicsTerrain
+			s GraphicsTexture
+			s GraphicsTextureCharacter
+			s Sounds
+			s TerrainVoxels
+			s TerrainPhysics
+			s Gui
+			s Animation
+			s Navigation
+			s GeometryCSG
+			s GraphicsSlimModels
+		s UntrackedMemory
+		s PlaceScriptMemory
+			s MemoryCategory_*256
+		s CoreScriptMemory
+			s MemoryCategory_*256
+	s MaxMemory
+	s CPU
+	s MaxCPU
+	s GPU
+	s MaxGPU
+	s Ping
+	s MaxPing
+	s NetworkReceived
+	s MaxNetworkReceived
+	s NetworkSent
+	s MaxNetworkSent
+s RenderBreakdown
+	s Undefined
+	s Opaque
+	s Transparent
+	s Terrain
+	s Grass
+	s UI
+	s Decal
+	s Cloud
+	s GenericPostProcess
+	s SSAO
+	s DOF
+	s Particles
+	s Sky
+s Workspace
+	s FPS
+	s Heartbeat
+	s Environment Speed %
+	s World
+		s Primitives
+		s Joints
+		s Contacts
+		s Non-Anchored Assemblies
+		s Sleeping Assemblies
+		s Sleep Checking Assemblies
+		s Awake Assemblies
+	s Contacts
+		s CtctStageCtcts
+		s SteppingCtcts
+	s Kernel
+		s Constraints
+	s File Operations
+		s Total Load Time
+		s SyncHttpGet Time
+		s XML Load Time
+		s Join All Time
+s Sound
+	s CPU
+		s Dsp
+		s Stream
+		s Geometry
+		s Update
+	s ChannelsPlaying
+	s Current
+	s Max
+	s # Sounds
+	s # Unused
+s Luau
+	s disabled
+	s threads
+	s AverageGcTime
+s Network
+	s Packets Thread
+		s Rate
+		s Activity
+		s Physics Senders
+		s Send Buffer Health
+[connection]
+s Network Ping
+i Data Ping
+s StreamingEnabled
+s Compression
+s Stats
+s Send kBps
+	s MtuSize
+s Send Buffer Health
+s BandwidthExceeded
+s CongestionControlExceeded
+s Receive kBps
+s Packet Queue
+s Sent Data Packets
+	i Size
+	s Throttle
+	s Queue Size
+	s Time In Queue
+	t New Items Per Sec
+	t Items Sent Per Sec
+s OutPhysicsDetails
+	t CFrameOnly
+		i Size
+	t Mechanism
+		i Size
+	t Translation
+		i Size
+	t Rotation
+		i Size
+	t Velocity
+		i Size
+s InPhysicsDetails
+	t CFrameOnly
+		i Size
+	t Mechanism
+		i Size
+	t Translation
+		i Size
+	t Rotation
+		i Size
+	t Velocity
+		i Size
+s DataPingDetails
+	s LQToS
+	s LBcsQ
+	s RakPing
+	s RRakRecvToAppPop
+	s RAppPopToDeserialize
+	s RDeserializeToPBQ
+	s RQToS
+	s RBscQ
+	s LRakRecvToAppPop
+	s LAppPopToSerialize
+	s LDeserializeToProcess
+	s EstTotal
+	s MeasuredTotal
+	s unrelLQToS
+	s unrelLBcsQ
+	s unrelRakPing
+	s unrelRRakRecvToAppPop
+	s unrelRAppPopToDeserialize
+	s unrelRDeserializeToPBQ
+	s unrelRQToS
+	s unrelRBscQ
+	s unrelLRakRecvToAppPop
+	s unrelLAppPopToSerialize
+	s unrelLDeserializeToProcess
+	s unrelEstTotal
+	s unrelMeasuredTotal
+s Send Data Types
+	t InstanceNew
+		i Size
+	t InstanceDelete
+		i Size
+	t Ping
+		i Size
+	t Data
+		i Size
+	t Behavior
+		i Size
+	t State
+		i Size
+	t Appearance
+		i Size
+	t Team
+		i Size
+	t Video
+		i Size
+	t Control
+		i Size
+	t Events
+		i Size
+	t InstanceDestroy
+		i Size
+	t PureObjectDelete
+		i Size
+s Received Data Types
+	t InstanceNew
+		i Size
+	t InstanceDelete
+		i Size
+	t Ping
+		i Size
+	t Data
+		i Size
+	t Behavior
+		i Size
+	t State
+		i Size
+	t Appearance
+		i Size
+	t Team
+		i Size
+	t Video
+		i Size
+	t Control
+		i Size
+	t Events
+		i Size
+	t InstanceDestroy
+		i Size
+	t PureObjectDelete
+		i Size
+s Sent Physics Packets
+	i Size
+	s Throttle
+	s Smoothed
+	i Items Per Packet
+s SentTouchPackets
+	i Size
+	i WaitingTouches
+s Received Packets
+s Received Data Packets
+	s Queue Size
+	s Instance Size
+	s Waiting Refs
+	s Size
+s Received ISR Packets
+	s Size
+s Received LR Packets
+	s Size
+s Received Physics Packets
+	s Average Lag
+	s Average Buffer Seek
+	s Max Buffer Seek
+	s Wrong Order
+	s Size
+s Sent ISR Packets
+	s Size
+s In ISR Physics Details
+	s Mechanism
+		s Size
+	s CFrameOnly
+		s Size
+	s Translation
+		s Size
+	s Rotation
+		s Size
+	s Velocity
+		s Size
+s Out ISR Physics Details
+	s Mechanism
+		s Size
+	s CFrameOnly
+		s Size
+	s Translation
+		s Size
+	s Rotation
+		s Size
+	s Velocity
+		s Size
+s Sent Cluster Packets
+	i Size
+s Received Cluster Packets
+	s Size
+s Received Touch Packets
+	s Size
+s ElapsedTime
+s MaxPacketLoss
+s TotalInDataBW
+s TotalOutDataBW
+s TotalRakIn
+s TotalRakOut
+s OutBufferHealth
+[client]
+s PropSync
+	s ItemCount
+	s AckCount
+s Received Stream Data
+	d AvgReadTimePerItem
+	d AvgInstancesPerItem
+	i RequestedInstanceAvg
+	s PendingRequestCount
+	s GCDistance
+	s NumRegions
+	s CurrentRadius
+	s NumReplicationFoci
+	s NumPrefetches
+	s PlayerPosition
+		s X
+		s Y
+		s Z
+	s PlayerRegion
+		s X
+		s Y
+		s Z
+	s LastKnownServerStreamCenter
+		s X
+		s Y
+		s Z
+s Lr Data
+	s LrBytesRecv
+	s LrSegmentsRecv
+	s LrEstimatedRawRecv
+	s LrEstimatedOptimizedRecv
+	s LrActualPreCompressRecv
+	s LrActualPostCompressRecv
+	s LrAssetsRecv
+	s LrAssetsByDeltaRecv
+	s LrDeltasRecv
+	s LrCancelRecv
+	s LrRemoveRecv
+	s LrCompleteRecv
+	s LrInlineRecv
+	s LrIgnoreRecv
+	s LrHashFail
+	s LrHashCheck
+	s LrMemCountRecv
+	s LrMemEstBytesRecv
+[server]
+s PropSync
+	s ItemCount
+	s RejectionCount
+s Num Parts Owned
+s Send Stream Data
+	s Avg Packet Size
+	s Avg Instance per step
+	s Client instance quota
+s Lr Data
+	s LrBytesSend
+	s LrSegmentsSend
+	s LrEstimatedRawSend
+	s LrEstimatedOptimizedSend
+	s LrActualPreCompressSend
+	s LrActualPostCompressSend
+	s LrAssetsSend
+	s LrAssetsByDeltaSend
+	s LrDeltasSend
+	s LrCancelSend
+	s LrRemoveSend
+	s LrCompleteSend
+	s LrInlineSend
+	s LrIgnoreSend
+	s LrHashFail
+	s LrHashCheck
+	s LrMemCountSend
+	s LrMemEstBytesSend

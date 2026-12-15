@@ -1,0 +1,66 @@
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/S1 Folder
+ReplicatedStorage/S1/x StringValue
+ReplicatedStorage/S1/x .Value = "from file"
+ReplicatedStorage/S1/x#2 StringValue
+ReplicatedStorage/S1/x#2 .Value = "node"
+ReplicatedStorage/S2 Folder
+ReplicatedStorage/S2/x StringValue
+ReplicatedStorage/S2/x .Value = "from file"
+ReplicatedStorage/S2/x#2 StringValue
+ReplicatedStorage/S2/x#2 .Value = "t file"
+ReplicatedStorage/S3 Folder
+ReplicatedStorage/S3/sub Folder
+ReplicatedStorage/S3/sub#2 Folder
+ReplicatedStorage/S3/sub#2/b BoolValue
+ReplicatedStorage/S3/sub#2/b .Value = true
+ReplicatedStorage/S3/sub/a ModuleScript
+ReplicatedStorage/S4 Folder
+ReplicatedStorage/S4/a StringValue
+ReplicatedStorage/S4/a .Value = "a"
+ReplicatedStorage/S4/b StringValue
+ReplicatedStorage/S4/b .Value = "b node"
+ReplicatedStorage/S4/c StringValue
+ReplicatedStorage/S4/c .Value = "c"
+ReplicatedStorage/S4/c#2 StringValue
+ReplicatedStorage/S4/c#2 .Value = "c node"
+ReplicatedStorage/S4/d StringValue
+ReplicatedStorage/S4/d .Value = ""
+ReplicatedStorage/S4/e StringValue
+ReplicatedStorage/S4/e .Value = "e"
+ReplicatedStorage/S5 Folder
+ReplicatedStorage/S5/k Script
+ReplicatedStorage/S5/k .Disabled = false
+ReplicatedStorage/S5/k .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/S5/k#2 Script
+ReplicatedStorage/S5/k#2 .Disabled = false
+ReplicatedStorage/S5/k#2 .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/S5/k/inner StringValue
+ReplicatedStorage/S5/k/inner .Value = "inner"
+ReplicatedStorage/S6 Folder
+ReplicatedStorage/S6/C StringValue
+ReplicatedStorage/S6/C .Value = "model"
+ReplicatedStorage/S6/C#2 StringValue
+ReplicatedStorage/S6/C#2 .Value = "node"
+ReplicatedStorage/S7 Folder
+ReplicatedStorage/S7/y StringValue
+ReplicatedStorage/S7/y .Value = "pkg file"
+ReplicatedStorage/S7/y#2 StringValue
+ReplicatedStorage/S7/y#2 .Value = "pkg node"
+ReplicatedStorage/S8 Folder
+ReplicatedStorage/S8/n Folder
+ReplicatedStorage/S8/n/deep Folder
+ReplicatedStorage/S8/n/deep/x StringValue
+ReplicatedStorage/S8/n/deep/x .Value = "from file"
+ReplicatedStorage/S8/n/deep/x#2 BoolValue
+ReplicatedStorage/S8/n/deep/x#2 .Value = false
+ServerStorage ServerStorage
+ServerStorage/Shared Folder
+ServerStorage/Shared#2 Folder
+ServerStorage/Shared#2/z BoolValue
+ServerStorage/Shared#2/z .Value = false
+ServerStorage/Shared/a ModuleScript
+Workspace Workspace
+Workspace/Camera Camera
+Workspace/thing StringValue
+Workspace/thing .Value = "x"

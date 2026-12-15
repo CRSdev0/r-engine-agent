@@ -1,0 +1,44 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"E1": {
+				"$path": "src/a.server.luau",
+				"$properties": {
+					"Tags": []
+				}
+			},
+			"E2": {
+				"$path": "src/b.server.luau",
+				"$properties": {
+					"Attributes": {
+						"Attributes": {}
+					}
+				}
+			},
+			"E3": {
+				"$path": "src/c.server.luau",
+				"$attributes": {}
+			},
+			"E4": {
+				"$path": "m.model.json",
+				"$properties": {
+					"Tags": [],
+					"Attributes": {
+						"Attributes": {}
+					}
+				}
+			},
+			"E5": {
+				"$path": "m.model.json",
+				"$properties": {
+					"Tags": [
+						"n"
+					]
+				},
+				"$attributes": {}
+			}
+		}
+	}
+}

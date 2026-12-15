@@ -1,0 +1,4 @@
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/ClassNameProp Folder
+ReplicatedStorage/NameExplicit Folder
+ReplicatedStorage/NameProp Folder

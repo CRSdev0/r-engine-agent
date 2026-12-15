@@ -1,0 +1,28 @@
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/C LocalScript
+ReplicatedStorage/C .Disabled = false
+ReplicatedStorage/C .RunContext = Enum.RunContext.Server
+ReplicatedStorage/CL LocalScript
+ReplicatedStorage/CL .Disabled = false
+ReplicatedStorage/CL .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/CN Script
+ReplicatedStorage/CN .Disabled = false
+ReplicatedStorage/CN .RunContext = Enum.RunContext.Client
+ReplicatedStorage/I Script
+ReplicatedStorage/I .Disabled = false
+ReplicatedStorage/I .RunContext = Enum.RunContext.Client
+ReplicatedStorage/J LocalScript
+ReplicatedStorage/J .Disabled = false
+ReplicatedStorage/J .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/LS LocalScript
+ReplicatedStorage/LS .Disabled = false
+ReplicatedStorage/LS .RunContext = Enum.RunContext.Server
+ReplicatedStorage/S Script
+ReplicatedStorage/S .Disabled = false
+ReplicatedStorage/S .RunContext = Enum.RunContext.Client
+ReplicatedStorage/SD Script
+ReplicatedStorage/SD .Disabled = true
+ReplicatedStorage/SD .RunContext = Enum.RunContext.Legacy
+ReplicatedStorage/SL Script
+ReplicatedStorage/SL .Disabled = false
+ReplicatedStorage/SL .RunContext = Enum.RunContext.Legacy

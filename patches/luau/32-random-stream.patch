@@ -1,0 +1,171 @@
+# Topic: independent PCG32 math.random stream closures without FFI overhead
+#
+# What it does: adds lua_pushrandomstream(L), pushing a math.random and math.randomseed pair backed by an
+# 8-byte upvalue userdata read directly via Closure::c.upvals[0], and shares an inline fast-path implementation
+# (math_random_with) with math_random without changing sizeof(global_State).
+#
+# Why upstream lacks it: upstream runs one Luau VM per lua_State so math.random reads L->global->rngstate
+# directly. This host emulates multiple VMs (game and Studio) in one lua_State and gives the Studio VM its own
+# random stream; implementing math.random as an external host C function paid extra FFI calls per draw
+# (lua_touserdata on an upvalue, lua_gettop, luaL_checkinteger, lua_pushinteger).
+diff --git a/luau/VM/include/lua.h b/luau/VM/include/lua.h
+index 1cb379f..8884f69 100644
+--- a/luau/VM/include/lua.h
++++ b/luau/VM/include/lua.h
+@@ -289,6 +289,8 @@ LUA_API int lua_getthreadglobals(lua_State* L, lua_State* thread);
+ LUA_API const void* lua_threadglobalspointer(lua_State* thread);
+ LUA_API void lua_setthreadowner(lua_State* thread, unsigned int owner);
+ LUA_API unsigned int lua_getthreadowner(lua_State* thread);
++// Pushes an independent math.random / math.randomseed pair backed by its own 64-bit PCG32 state (upvalue userdata)
++LUA_API void lua_pushrandomstream(lua_State* L);
+ LUA_API int lua_costatus(lua_State* L, lua_State* co);
+ LUA_API int lua_hasfinalizers(lua_State* L);
+ LUA_API void lua_pushfinalizerfunction(lua_State* L, lua_State* co, int toclose);
+diff --git a/luau/VM/src/lmathlib.cpp b/luau/VM/src/lmathlib.cpp
+index 6b0d414..57e38a5 100644
+--- a/luau/VM/src/lmathlib.cpp
++++ b/luau/VM/src/lmathlib.cpp
+@@ -4,6 +4,7 @@
+ #include "lbytecode.h"
+ 
+ #include "lstate.h"
++#include "lnumutils.h"
+ 
+ #include <limits>
+ #include <math.h>
+@@ -232,42 +233,58 @@ static int math_max(lua_State* L)
+     return 1;
+ }
+ 
+-static int math_random(lua_State* L)
++static LUAU_FORCEINLINE int math_random_with(lua_State* L, uint64_t* rngstate)
+ {
+-    global_State* g = L->global;
+-    switch (lua_gettop(L))
++    switch (cast_int(L->top - L->base))
+     { // check number of arguments
+     case 0:
+     { // no arguments
+-        // Using ldexp instead of division for speed & clarity.
++        // Multiplying by 2^-64 matches ldexp(..., -64) bit-for-bit in IEEE 754 without a libm call.
+         // See http://mumble.net/~campbell/tmp/random_real.c for details on generating doubles from integer ranges.
+-        uint32_t rl = pcg32_random(&g->rngstate);
+-        uint32_t rh = pcg32_random(&g->rngstate);
+-        double rd = ldexp(double(rl | (uint64_t(rh) << 32)), -64);
+-        lua_pushnumber(L, rd); // number between 0 and 1
++        uint32_t rl = pcg32_random(rngstate);
++        uint32_t rh = pcg32_random(rngstate);
++        double rd = double(rl | (uint64_t(rh) << 32)) * (1.0 / 18446744073709551616.0);
++        setnvalue(L->top, rd);
++        L->top++;
+         break;
+     }
+     case 1:
+     { // only upper limit
+-        int u = luaL_checkinteger(L, 1);
+-        luaL_argcheck(L, 1 <= u, 1, "interval is empty");
++        int u;
++        if (ttisnumber(L->base))
++            luai_num2int(u, nvalue(L->base));
++        else
++            u = luaL_checkinteger(L, 1);
++        if (u < 1)
++            luaL_argerror(L, 1, "interval is empty");
+ 
+-        uint64_t x = uint64_t(u) * pcg32_random(&g->rngstate);
++        uint64_t x = uint64_t(u) * pcg32_random(rngstate);
+         int r = int(1 + (x >> 32));
+-        lua_pushinteger(L, r); // int between 1 and `u'
++        setnvalue(L->top, cast_num(r)); // int between 1 and `u'
++        L->top++;
+         break;
+     }
+     case 2:
+     { // lower and upper limits
+-        int l = luaL_checkinteger(L, 1);
+-        int u = luaL_checkinteger(L, 2);
+-        luaL_argcheck(L, l <= u, 2, "interval is empty");
++        int l, u;
++        if (ttisnumber(L->base))
++            luai_num2int(l, nvalue(L->base));
++        else
++            l = luaL_checkinteger(L, 1);
++        if (ttisnumber(L->base + 1))
++            luai_num2int(u, nvalue(L->base + 1));
++        else
++            u = luaL_checkinteger(L, 2);
++        if (l > u)
++            luaL_argerror(L, 2, "interval is empty");
+ 
+         uint32_t ul = uint32_t(u) - uint32_t(l);
+-        luaL_argcheck(L, ul < UINT_MAX, 2, "interval is too large"); // -INT_MIN..INT_MAX interval can result in integer overflow
+-        uint64_t x = uint64_t(ul + 1) * pcg32_random(&g->rngstate);
++        if (ul >= UINT_MAX)
++            luaL_argerror(L, 2, "interval is too large"); // -INT_MIN..INT_MAX interval can result in integer overflow
++        uint64_t x = uint64_t(ul + 1) * pcg32_random(rngstate);
+         int r = int(l + (x >> 32));
+-        lua_pushinteger(L, r); // int between `l' and `u'
++        setnvalue(L->top, cast_num(r)); // int between `l' and `u'
++        L->top++;
+         break;
+     }
+     default:
+@@ -276,14 +293,57 @@ static int math_random(lua_State* L)
+     return 1;
+ }
+ 
++static int math_random(lua_State* L)
++{
++    return math_random_with(L, &L->global->rngstate);
++}
++
+ static int math_randomseed(lua_State* L)
+ {
+-    int seed = luaL_checkinteger(L, 1);
++    int seed;
++    if (L->top > L->base && ttisnumber(L->base))
++        luai_num2int(seed, nvalue(L->base));
++    else
++        seed = luaL_checkinteger(L, 1);
+ 
+     pcg32_seed(&L->global->rngstate, seed);
+     return 0;
+ }
+ 
++static LUAU_FORCEINLINE uint64_t* stream_rng(lua_State* L)
++{
++    Closure* cl = clvalue(L->ci->func);
++    return (uint64_t*)uvalue(&cl->c.upvals[0])->data;
++}
++
++static int math_stream_random(lua_State* L)
++{
++    return math_random_with(L, stream_rng(L));
++}
++
++static int math_stream_randomseed(lua_State* L)
++{
++    int seed;
++    if (L->top > L->base && ttisnumber(L->base))
++        luai_num2int(seed, nvalue(L->base));
++    else
++        seed = luaL_checkinteger(L, 1);
++
++    pcg32_seed(stream_rng(L), seed);
++    return 0;
++}
++
++void lua_pushrandomstream(lua_State* L)
++{
++    luaL_checkstack(L, 3, "random stream");
++    uint64_t* rng = (uint64_t*)lua_newuserdata(L, sizeof(uint64_t));
++    *rng = 0;
++    lua_pushvalue(L, -1);
++    lua_pushcclosurek(L, math_stream_random, "random", 1, NULL);
++    lua_insert(L, -2);
++    lua_pushcclosurek(L, math_stream_randomseed, "randomseed", 1, NULL);
++}
++
+ static const unsigned char kPerlinHash[257] = {
+     151, 160, 137, 91,  90,  15,  131, 13,  201, 95,  96,  53,  194, 233, 7,   225, 140, 36,  103, 30,  69,  142, 8,   99,  37,  240, 21,  10,  23,
+     190, 6,   148, 247, 120, 234, 75,  0,   26,  197, 62,  94,  252, 219, 203, 117, 35,  11,  32,  57,  177, 33,  88,  237, 149, 56,  87,  174, 20,

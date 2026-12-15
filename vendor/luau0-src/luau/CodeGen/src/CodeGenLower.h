@@ -1,0 +1,665 @@
+// This file is part of the Luau programming language and is licensed under MIT License; see LICENSE.txt for details
+#pragma once
+
+#include "Luau/AssemblyBuilderA64.h"
+#include "Luau/AssemblyBuilderX64.h"
+#include "Luau/CodeGen.h"
+#include "Luau/IrBuilder.h"
+#include "Luau/IrDump.h"
+#include "Luau/IrUtils.h"
+#include "Luau/LogBuilder.h"
+#include "Luau/LoweringStats.h"
+#include "Luau/OptimizeConstProp.h"
+#include "Luau/OptimizeDeadStore.h"
+#include "Luau/OptimizeFinalX64.h"
+
+#include "CodeGenContext.h"
+#include "EmitCommon.h"
+#include "IrLoweringA64.h"
+#include "IrLoweringX64.h"
+
+#include "lobject.h"
+#include "lstate.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <vector>
+
+LUAU_FASTFLAG(DebugCodegenOptSize)
+LUAU_FASTINT(CodegenHeuristicsInstructionLimit)
+LUAU_FASTINT(CodegenHeuristicsBlockLimit)
+LUAU_FASTINT(CodegenHeuristicsBlockInstructionLimit)
+
+namespace Luau
+{
+namespace CodeGen
+{
+
+inline void gatherFunctionsHelper(
+    std::vector<Proto*>& results,
+    Proto* proto,
+    const unsigned int flags,
+    const bool hasNativeFunctions,
+    const bool root
+)
+{
+    // lazy-load stubs (luau_loadlazy) have no code yet; they run interpreted once built
+    if (proto->lazychunk)
+        return;
+
+    if (results.size() <= size_t(proto->bytecodeid))
+        results.resize(proto->bytecodeid + 1);
+
+    // Skip protos that we've already compiled in this run: this happens because at -O2, inlined functions get their protos reused
+    if (results[proto->bytecodeid])
+        return;
+
+    // if native module, compile cold functions if requested
+    // if not native module, compile function if it has native attribute and is not root
+    bool shouldGather = hasNativeFunctions ? (!root && (proto->flags & LPF_NATIVE_FUNCTION) != 0)
+                                           : ((proto->flags & LPF_NATIVE_COLD) == 0 || (flags & CodeGen_ColdFunctions) != 0);
+
+    if (shouldGather)
+        results[proto->bytecodeid] = proto;
+
+    // Recursively traverse child protos even if we aren't compiling this one
+    for (int i = 0; i < proto->sizep; i++)
+        gatherFunctionsHelper(results, proto->p[i], flags, hasNativeFunctions, false);
+}
+
+inline void gatherFunctions(std::vector<Proto*>& results, Proto* root, const unsigned int flags, const bool hasNativeFunctions = false)
+{
+    gatherFunctionsHelper(results, root, flags, hasNativeFunctions, true);
+}
+
+inline unsigned getInstructionCount(const std::vector<IrInst>& instructions, IrCmd cmd)
+{
+    return unsigned(std::count_if(
+        instructions.begin(),
+        instructions.end(),
+        [&cmd](const IrInst& inst)
+        {
+            return inst.cmd == cmd;
+        }
+    ));
+}
+
+template<typename AssemblyBuilder, typename IrLowering>
+inline bool lowerImpl(
+    LogBuilder* logger,
+    AssemblyBuilder& build,
+    IrLowering& lowering,
+    IrFunction& function,
+    const std::vector<uint32_t>& sortedBlocks,
+    int bytecodeid,
+    AssemblyOptions options
+)
+{
+    // For each IR instruction that begins a bytecode instruction, which bytecode instruction is it?
+    std::vector<uint32_t> bcLocations(function.instructions.size() + 1, ~0u);
+
+    for (size_t i = 0; i < function.bcMapping.size(); ++i)
+    {
+        uint32_t irLocation = function.bcMapping[i].irLocation;
+
+        if (irLocation != ~0u)
+            bcLocations[irLocation] = uint32_t(i);
+    }
+
+    bool outputEnabled = options.includeAssembly || options.includeIr;
+
+    std::string emptyLog;
+    IrToStringContext ctx{
+        logger ? logger->text : emptyLog, function.blocks, function.constants, function.cfg, function.vmExitInfo, function.counterSets, function.proto
+    };
+
+    // We use this to skip outlined fallback blocks from IR/asm text output
+    size_t textSize = ctx.result.length();
+    uint32_t codeSize = build.getCodeSize();
+    bool seenFallback = false;
+
+    IrBlock dummy;
+    dummy.start = ~0u;
+
+    // Make sure entry block is first
+    CODEGEN_ASSERT(sortedBlocks[0] == 0);
+    CODEGEN_ASSERT(function.entryBlock == 0);
+
+    for (size_t i = 0; i < sortedBlocks.size(); ++i)
+    {
+        uint32_t blockIndex = sortedBlocks[i];
+        IrBlock& block = function.blocks[blockIndex];
+
+        if (block.kind == IrBlockKind::Dead)
+            continue;
+
+        CODEGEN_ASSERT(block.start != ~0u);
+        CODEGEN_ASSERT(block.finish != ~0u);
+        CODEGEN_ASSERT(!seenFallback || block.kind == IrBlockKind::Fallback || block.kind == IrBlockKind::ExitSync);
+
+        // If we want to skip fallback/exit code IR/asm, we'll record when those blocks start once we see them
+        if ((block.kind == IrBlockKind::Fallback || block.kind == IrBlockKind::ExitSync) && !seenFallback)
+        {
+            textSize = ctx.result.length();
+            codeSize = build.getCodeSize();
+            seenFallback = true;
+        }
+
+        if (options.includeIr)
+        {
+            if (options.includeIrPrefix == IncludeIrPrefix::Yes)
+                logger->formatAppend("# ");
+
+            toStringDetailed(ctx, block, blockIndex, options.includeUseInfo, options.includeCfgInfo, options.includeRegFlowInfo);
+        }
+
+        // Values can only reference restore operands in the current block chain
+        function.validRestoreOpBlocks.push_back(blockIndex);
+
+        build.setLabel(block.label);
+
+        if (blockIndex == function.entryBlock)
+        {
+            function.entryLocation = build.getLabelOffset(block.label);
+        }
+
+        lowering.startBlock(block);
+
+        IrBlock& nextBlock = getNextBlock(function, sortedBlocks, dummy, i);
+
+        // Optimizations often propagate information between blocks
+        // To make sure the register and spill state is correct when blocks are lowered, we check that sorted block order matches the expected one
+        if (block.expectedNextBlock != ~0u)
+            CODEGEN_ASSERT(function.getBlockIndex(nextBlock) == block.expectedNextBlock);
+
+        // Block might establish a safe environment right at the start
+        if ((block.flags & kBlockFlagSafeEnvCheck) != 0)
+        {
+            if (options.includeIr)
+            {
+                if (options.includeIrPrefix == IncludeIrPrefix::Yes)
+                    logger->formatAppend("# ");
+
+                logger->formatAppend("  implicit CHECK_SAFE_ENV exit(%u)\n", block.startpc);
+            }
+
+            CODEGEN_ASSERT(block.startpc != kBlockNoStartPc);
+            lowering.checkSafeEnv(IrOp{IrOpKind::VmExit, block.startpc}, kInvalidInstIdx, nextBlock);
+        }
+
+        for (uint32_t index = block.start; index <= block.finish; index++)
+        {
+            CODEGEN_ASSERT(index < function.instructions.size());
+
+            uint32_t bcLocation = bcLocations[index];
+
+            // If IR instruction is the first one for the original bytecode, we can annotate it with source code text
+            if (outputEnabled && options.annotator && bcLocation != ~0u)
+            {
+                options.annotator(options.annotatorContext, ctx.result, bytecodeid, bcLocation);
+
+                // If available, report inferred register tags
+                BytecodeTypes bcTypes = function.getBytecodeTypesAt(bcLocation);
+
+                if (bcTypes.result != LBC_TYPE_ANY || bcTypes.a != LBC_TYPE_ANY || bcTypes.b != LBC_TYPE_ANY || bcTypes.c != LBC_TYPE_ANY)
+                {
+                    toString(ctx.result, bcTypes, options.compilationOptions.userdataTypes);
+
+                    logger->formatAppend("\n");
+                }
+            }
+
+            // If bytecode needs the location of this instruction for jumps, record it
+            if (bcLocation != ~0u)
+            {
+                Label label = (index == block.start) ? block.label : build.setLabel();
+                function.bcMapping[bcLocation].asmLocation = build.getLabelOffset(label);
+            }
+
+            IrInst& inst = function.instructions[index];
+
+            // Skip pseudo instructions, but make sure they are not used at this stage
+            // This also prevents them from getting into text output when that's enabled
+            if (isPseudo(inst.cmd))
+            {
+                // Process potential store location hint that existed at this location
+                if (const StoreLocationHint* hint = function.findStoreLocationHint(index))
+                {
+                    lowering.regs.currInstIdx = index;
+                    lowering.valueTracker.processStoreLocationHint(hint);
+                    lowering.regs.currInstIdx = kInvalidInstIdx;
+                }
+
+                CODEGEN_ASSERT(inst.useCount == 0);
+                continue;
+            }
+
+            // Either instruction result value is not referenced or the use count is not zero
+            CODEGEN_ASSERT(inst.lastUse == 0 || inst.useCount != 0);
+
+            if (options.includeIr)
+            {
+                if (options.includeIrPrefix == IncludeIrPrefix::Yes)
+                    logger->formatAppend("# ");
+
+                toStringDetailed(ctx, block, blockIndex, inst, index, options.includeUseInfo);
+            }
+
+            lowering.lowerInst(inst, index, nextBlock);
+
+            if (lowering.hasError())
+            {
+                // Place labels for all blocks that we're skipping
+                // This is needed to avoid AssemblyBuilder assertions about jumps in earlier blocks with unplaced labels
+                for (size_t j = i + 1; j < sortedBlocks.size(); ++j)
+                {
+                    IrBlock& abandoned = function.blocks[sortedBlocks[j]];
+
+                    build.setLabel(abandoned.label);
+                }
+
+                lowering.finishFunction();
+
+                return false;
+            }
+        }
+
+        lowering.finishBlock(block, nextBlock);
+
+        if (function.jitRngState)
+        {
+            // Insert a random-length NOP sled after each block to make intra-function
+            // gadget offsets unpredictable. 0–7 bytes; A64 rounds down to a multiple of 4.
+            IrInst& termInst = function.instructions[block.finish];
+
+            bool blockFallsThrough = anyArgumentMatch(
+                termInst,
+                [&](IrOp op)
+                {
+                    return op.kind == IrOpKind::Block && function.blockOp(op).start == nextBlock.start;
+                }
+            );
+
+            // Single-predecessor fallthrough should skip padding altogether
+            if (!(blockFallsThrough && termInst.cmd == IrCmd::JUMP && nextBlock.useCount == 1))
+            {
+                uint32_t maxNopBytes = blockFallsThrough ? 4 : 8;
+                uint32_t nopBytes = jitRngRandom(function.jitRngState) % maxNopBytes;
+                if (nopBytes > 0)
+                    build.nop(nopBytes);
+            }
+        }
+
+        if (options.includeIr && options.includeIrPrefix == IncludeIrPrefix::Yes)
+            logger->formatAppend("#\n");
+
+        if (block.expectedNextBlock == ~0u)
+            function.validRestoreOpBlocks.clear();
+    }
+
+    if (!seenFallback)
+    {
+        textSize = ctx.result.length();
+        codeSize = build.getCodeSize();
+    }
+
+    lowering.finishFunction();
+
+    if (outputEnabled && !options.includeOutlinedCode && textSize < ctx.result.size())
+    {
+        ctx.result.resize(textSize);
+
+        if (options.includeAssembly)
+            logger->formatAppend("; skipping %u bytes of outlined code\n", unsigned((build.getCodeSize() - codeSize) * sizeof(build.code[0])));
+    }
+
+    return true;
+}
+
+inline bool lowerIr(
+    LogBuilder* logger,
+    X64::AssemblyBuilderX64& build,
+    IrBuilder& ir,
+    const std::vector<uint32_t>& sortedBlocks,
+    ModuleHelpers& helpers,
+    Proto* proto,
+    AssemblyOptions options,
+    LoweringStats* stats
+)
+{
+    optimizeMemoryOperandsX64(ir.function);
+
+    X64::IrLoweringX64 lowering(logger, build, helpers, ir.function, stats);
+
+    return lowerImpl(logger, build, lowering, ir.function, sortedBlocks, proto ? proto->bytecodeid : 0, options);
+}
+
+inline bool lowerIr(
+    LogBuilder* logger,
+    A64::AssemblyBuilderA64& build,
+    IrBuilder& ir,
+    const std::vector<uint32_t>& sortedBlocks,
+    ModuleHelpers& helpers,
+    Proto* proto,
+    AssemblyOptions options,
+    LoweringStats* stats
+)
+{
+    A64::IrLoweringA64 lowering(logger, build, helpers, ir.function, stats);
+
+    return lowerImpl(logger, build, lowering, ir.function, sortedBlocks, proto ? proto->bytecodeid : 0, options);
+}
+
+inline bool canMoveAcrossWorkBlock(IrCmd cmd)
+{
+    switch (cmd)
+    {
+    case IrCmd::NOP:
+    case IrCmd::SUBSTITUTE:
+    case IrCmd::MARK_USED:
+    case IrCmd::MARK_DEAD:
+    case IrCmd::LOAD_TAG:
+    case IrCmd::LOAD_POINTER:
+    case IrCmd::LOAD_DOUBLE:
+    case IrCmd::LOAD_INT:
+    case IrCmd::LOAD_FLOAT:
+    case IrCmd::LOAD_TVALUE:
+    case IrCmd::LOAD_ENV:
+    case IrCmd::GET_ARR_ADDR:
+    case IrCmd::GET_SLOT_NODE_ADDR:
+    case IrCmd::GET_HASH_NODE_ADDR:
+    case IrCmd::GET_CLOSURE_UPVAL_ADDR:
+    case IrCmd::STORE_TAG:
+    case IrCmd::STORE_EXTRA:
+    case IrCmd::STORE_POINTER:
+    case IrCmd::STORE_DOUBLE:
+    case IrCmd::STORE_INT:
+    case IrCmd::STORE_VECTOR:
+    case IrCmd::STORE_TVALUE:
+    case IrCmd::STORE_SPLIT_TVALUE:
+    case IrCmd::ADD_INT:
+    case IrCmd::SUB_INT:
+    case IrCmd::SEXTI8_INT:
+    case IrCmd::SEXTI16_INT:
+    case IrCmd::ADD_NUM:
+    case IrCmd::SUB_NUM:
+    case IrCmd::MUL_NUM:
+    case IrCmd::DIV_NUM:
+    case IrCmd::IDIV_NUM:
+    case IrCmd::MOD_NUM:
+    case IrCmd::MIN_NUM:
+    case IrCmd::MAX_NUM:
+    case IrCmd::UNM_NUM:
+    case IrCmd::FLOOR_NUM:
+    case IrCmd::CEIL_NUM:
+    case IrCmd::ROUND_NUM:
+    case IrCmd::SQRT_NUM:
+    case IrCmd::ABS_NUM:
+    case IrCmd::SIGN_NUM:
+    case IrCmd::MULADD_NUM:
+    case IrCmd::SELECT_NUM:
+    case IrCmd::SELECT_INT64:
+    case IrCmd::SELECT_VEC:
+    case IrCmd::SELECT_IF_TRUTHY:
+    case IrCmd::ADD_FLOAT:
+    case IrCmd::SUB_FLOAT:
+    case IrCmd::MUL_FLOAT:
+    case IrCmd::DIV_FLOAT:
+    case IrCmd::MIN_FLOAT:
+    case IrCmd::MAX_FLOAT:
+    case IrCmd::UNM_FLOAT:
+    case IrCmd::FLOOR_FLOAT:
+    case IrCmd::CEIL_FLOAT:
+    case IrCmd::SQRT_FLOAT:
+    case IrCmd::ABS_FLOAT:
+    case IrCmd::SIGN_FLOAT:
+    case IrCmd::ADD_VEC:
+    case IrCmd::SUB_VEC:
+    case IrCmd::MUL_VEC:
+    case IrCmd::DIV_VEC:
+    case IrCmd::IDIV_VEC:
+    case IrCmd::UNM_VEC:
+    case IrCmd::MIN_VEC:
+    case IrCmd::MAX_VEC:
+    case IrCmd::FLOOR_VEC:
+    case IrCmd::CEIL_VEC:
+    case IrCmd::ABS_VEC:
+    case IrCmd::DOT_VEC:
+    case IrCmd::EXTRACT_VEC:
+    case IrCmd::TAG_VECTOR:
+    case IrCmd::FLOAT_TO_VEC:
+    case IrCmd::MULADD_VEC:
+    case IrCmd::NOT_ANY:
+    case IrCmd::CMP_ANY: // excluded below (kept explicit by omitting)
+        return cmd != IrCmd::CMP_ANY;
+    case IrCmd::CMP_INT:
+    case IrCmd::CMP_INT64:
+    case IrCmd::CMP_SPLIT_TVALUE:
+    case IrCmd::INT_TO_NUM:
+    case IrCmd::INT64_TO_NUM:
+    case IrCmd::UINT_TO_NUM:
+    case IrCmd::UINT_TO_FLOAT:
+    case IrCmd::NUM_TO_INT:
+    case IrCmd::NUM_TO_INT64:
+    case IrCmd::NUM_TO_UINT:
+    case IrCmd::FLOAT_TO_NUM:
+    case IrCmd::NUM_TO_FLOAT:
+    case IrCmd::GET_UPVALUE:
+    case IrCmd::SET_UPVALUE:
+    case IrCmd::TABLE_LEN:
+    case IrCmd::STRING_LEN:
+    case IrCmd::GET_TYPE:
+    case IrCmd::BARRIER_OBJ:
+    case IrCmd::BARRIER_TABLE_BACK:
+    case IrCmd::BARRIER_TABLE_FORWARD:
+    case IrCmd::SET_SAVEDPC:
+    case IrCmd::BITAND_UINT:
+    case IrCmd::BITXOR_UINT:
+    case IrCmd::BITOR_UINT:
+    case IrCmd::BITNOT_UINT:
+    case IrCmd::BITLSHIFT_UINT:
+    case IrCmd::BITRSHIFT_UINT:
+    case IrCmd::BITARSHIFT_UINT:
+    case IrCmd::BITLROTATE_UINT:
+    case IrCmd::BITRROTATE_UINT:
+    case IrCmd::BITCOUNTLZ_UINT:
+    case IrCmd::BITCOUNTRZ_UINT:
+    case IrCmd::BYTESWAP_UINT:
+    case IrCmd::BITAND_INT64:
+    case IrCmd::BITXOR_INT64:
+    case IrCmd::BITOR_INT64:
+    case IrCmd::BITNOT_INT64:
+    case IrCmd::BITLSHIFT_INT64:
+    case IrCmd::BITRSHIFT_INT64:
+    case IrCmd::BITARSHIFT_INT64:
+    case IrCmd::BITLROTATE_INT64:
+    case IrCmd::BITRROTATE_INT64:
+    case IrCmd::BITCOUNTLZ_INT64:
+    case IrCmd::BITCOUNTRZ_INT64:
+    case IrCmd::BYTESWAP_INT64:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline void coalesceAndPrepareWorkBlocks(IrBuilder& ir, const std::vector<uint32_t>& sortedBlocks)
+{
+    IrFunction& function = ir.function;
+    if (!function.workClocked)
+        return;
+
+    std::vector<IrWorkBlock> compacted;
+    compacted.reserve(function.workBlocks.size());
+
+    for (uint32_t blockIdx : sortedBlocks)
+    {
+        IrBlock& block = function.blocks[blockIdx];
+        if (block.kind == IrBlockKind::Dead)
+            continue;
+
+        uint32_t prevInstIdx = kInvalidInstIdx;
+        uint32_t prevCompactIdx = ~0u;
+
+        for (uint32_t index = block.start; index <= block.finish; ++index)
+        {
+            IrInst& inst = function.instructions[index];
+            if (inst.cmd == IrCmd::ADD_WORK_BLOCK)
+            {
+                const IrWorkBlock& cur = function.workBlocks[function.uintOp(OP_A(inst))];
+
+                if (prevInstIdx != kInvalidInstIdx && compacted[prevCompactIdx].endPc == cur.startPc)
+                {
+                    // Coalesce previous ADD_WORK_BLOCK forward into current one
+                    IrWorkBlock& merged = compacted[prevCompactIdx];
+                    merged.endPc = cur.endPc;
+                    for (const IrWorkOpPair& p : cur.pairs)
+                    {
+                        bool found = false;
+                        for (IrWorkOpPair& mp : merged.pairs)
+                        {
+                            if (mp.op == p.op)
+                            {
+                                mp.count += p.count;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found)
+                            merged.pairs.push_back(p);
+                    }
+                    kill(function, function.instructions[prevInstIdx]);
+                    OP_A(inst) = ir.constUint(prevCompactIdx);
+                    prevInstIdx = index;
+                }
+                else
+                {
+                    uint32_t newIdx = uint32_t(compacted.size());
+                    IrWorkBlock copy = cur;
+                    copy.coldBlockIdx = newIdx;
+                    compacted.push_back(std::move(copy));
+                    OP_A(inst) = ir.constUint(newIdx);
+                    prevInstIdx = index;
+                    prevCompactIdx = newIdx;
+                }
+            }
+            else if (prevInstIdx != kInvalidInstIdx && !canMoveAcrossWorkBlock(inst.cmd))
+            {
+                prevInstIdx = kInvalidInstIdx;
+                prevCompactIdx = ~0u;
+            }
+        }
+    }
+
+    function.workBlocks = std::move(compacted);
+    function.coldBlockCount = uint32_t(function.workBlocks.size());
+    if (function.coldBlockCount > 0)
+        function.coldBlocks = static_cast<uint8_t*>(std::calloc(function.coldBlockCount, 1));
+}
+
+template<typename AssemblyBuilder>
+inline bool lowerFunction(
+    IrBuilder& ir,
+    LogBuilder* logger,
+    AssemblyBuilder& build,
+    ModuleHelpers& helpers,
+    Proto* proto,
+    AssemblyOptions options,
+    LoweringStats* stats,
+    CodeGenCompilationResult& codeGenCompilationResult
+)
+{
+    ir.function.stats = stats;
+    ir.function.recordCounters = options.compilationOptions.recordCounters;
+
+    if (options.compilationOptions.nopPadding && proto != nullptr)
+        ir.function.jitRngState = jitRngSeed(uintptr_t(proto));
+
+    killUnusedBlocks(ir.function);
+
+    unsigned preOptBlockCount = 0;
+    unsigned maxBlockInstructions = 0;
+
+    for (const IrBlock& block : ir.function.blocks)
+    {
+        preOptBlockCount += (block.kind != IrBlockKind::Dead);
+        unsigned blockInstructions = block.finish - block.start;
+        maxBlockInstructions = std::max(maxBlockInstructions, blockInstructions);
+    }
+
+    // we update stats before checking the heuristic so that even if we bail out
+    // our stats include information about the limit that was exceeded.
+    if (stats)
+    {
+        stats->blocksPreOpt += preOptBlockCount;
+        stats->maxBlockInstructions = maxBlockInstructions;
+    }
+
+    if (preOptBlockCount >= unsigned(FInt::CodegenHeuristicsBlockLimit.value))
+    {
+        codeGenCompilationResult = CodeGenCompilationResult::CodeGenOverflowBlockLimit;
+        return false;
+    }
+
+    if (maxBlockInstructions >= unsigned(FInt::CodegenHeuristicsBlockInstructionLimit.value))
+    {
+        codeGenCompilationResult = CodeGenCompilationResult::CodeGenOverflowBlockInstructionLimit;
+        return false;
+    }
+
+    computeCfgInfo(ir.function);
+
+    constPropInBlockChains(ir);
+
+    if (!FFlag::DebugCodegenOptSize)
+    {
+        double startTime = 0.0;
+        unsigned constPropInstructionCount = 0;
+
+        if (stats)
+        {
+            constPropInstructionCount = getInstructionCount(ir.function.instructions, IrCmd::SUBSTITUTE);
+            startTime = lua_clock();
+        }
+
+        createLinearBlocks(ir);
+
+        if (stats)
+        {
+            stats->blockLinearizationStats.timeSeconds += lua_clock() - startTime;
+            constPropInstructionCount = getInstructionCount(ir.function.instructions, IrCmd::SUBSTITUTE) - constPropInstructionCount;
+            stats->blockLinearizationStats.constPropInstructionCount += constPropInstructionCount;
+        }
+    }
+
+    markDeadStoresInBlockChains(ir);
+
+    // Recompute the CFG predecessors/successors to match block uses after optimizations
+    computeCfgBlockEdges(ir.function);
+
+    std::vector<uint32_t> sortedBlocks = getSortedBlockOrder(ir.function);
+
+    coalesceAndPrepareWorkBlocks(ir, sortedBlocks);
+
+    // In order to allocate registers during lowering, we need to know where instruction results are last used
+    updateLastUseLocations(ir.function, sortedBlocks);
+
+    if (stats)
+    {
+        for (const IrBlock& block : ir.function.blocks)
+        {
+            if (block.kind != IrBlockKind::Dead)
+                ++stats->blocksPostOpt;
+        }
+    }
+
+    bool result = lowerIr(logger, build, ir, sortedBlocks, helpers, proto, options, stats);
+
+    if (!result)
+        codeGenCompilationResult = CodeGenCompilationResult::CodeGenLoweringFailure;
+
+    return result;
+}
+
+} // namespace CodeGen
+} // namespace Luau

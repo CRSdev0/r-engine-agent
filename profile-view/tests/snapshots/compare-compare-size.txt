@@ -1,0 +1,40 @@
+ ◆ r-engine profile   ✓ run ok · Fixture.luau · 120 frames · 2.00 s                                Studio work 13.20 ms
+  1 Overview  2 Flame  3 Calls  4 Source  5 Alloc  6 Heap  7 Timeline  8 Caches  9 Issues  d Diff  c Compare
+╭ t[k][v] or t[v][k]  two keys, many values each ────────────────────────────────────────────────── work clock · exact ╮
+│ baseline t[k][v]   n 10 · 100 · 1,000   one call each   ✓ every result holds against the baseline's                  │
+│ ◇ work clock: the work clock a call took: the same every run                                                         │
+│   variant                            n=10        n=100         n=1K  scaling   n=1K vs baseline                      │
+│   ■ t[k][v]  baseline            2.0 µs      20.0 µs     0.200 ms ≈   n^1.00                                         │
+│ ▌ ■ t[v][k]                      1.0 µs ◆    10.0 µs ◆   0.200 ms     n^1.18 1.00x = same                            │
+╰ ◆ best, clear of noise · ≈ best within noise, or too small to matter · ✗ a different result · ▲▼ only where the gap i╯
+╭ work clock by n  log-log · a line a variant ───────────────────╮ ╭ work clock at n = 100  ←→ size ───────────────────╮
+│ 1 ms  │┌─────────────────┐        ⢸                            │ │ t[k][v]  20.0 µs ████████████████████████████████ │
+│       ││■ t[k][v]  n^1.00│        ⢸                            │ │                                                   │
+│       ││■ t[v][k]  n^1.18│        ⢸                            │ │ t[v][k]  10.0 µs ███████████                      │
+│       │└─────────────────┘        ⢸                       ⣀⣀⠤• │ │                                                   │
+│       │                           ⢸                 ⣀⡠⢀⡠⠔⠒⠉    │ ╰───────────────────────────────────────────────────╯
+│ 100 µs│                           ⢸           ⣀⡠⠤⠒⣀⠤⠒⠊⠁        │ ╭ t[v][k] vs t[k][v]  each figure at n = 100 ───────╮
+│       │                           ⢸     ⣀⡠⠤⠒⠊⢀⡠⠔⠒⠉             │ │   figure                                          │
+│       │                           •⡠⠤⠒⠊⠉ ⣀⠤⠒⠊⠁                 │ │   allocated        3.00x ▼ better ███████│        │
+│       │                     ⣀⡠⠤⠒⠊⠉⢸ ⢀⡠⠔⠒⠉                      │ │   heap kept        3.00x ▼ better ███████│        │
+│ 10 µs │               ⣀⡠⠤⠒⠊⠉   ⣀⡠⠤•⠊⠁                          │ │   instructi…       2.00x ▼ better    ████│        │
+│       │        ⢀⣀⠤⠔⠒⠉⠉   ⣀⡠⠤⠒⠊⠉   ⢸                            │ │   work clock       2.00x ▼ better    ████│        │
+│       │  ⢀⣀⠤⠔⠒⠉⠁  ⢀⣀⠤⠤⠒⠊⠉         ⢸                            │ │   cache hit…       1.04x ▼ better       █│        │
+│       │•⠉⠁  ⢀⣀⠤⠔⠒⠉⠁               ⢸                            │ │   host time         1.22x ≈ noise       █│        │
+│ 1 µs  │•⠤⠔⠒⠉⠁                     ⢸                          n │ │   rehashes           1.00x = same        │        │
+│       └─────────────────────────────────────────────────────── │ │   collector…          ~1.22x less                 │
+│      10                          100                        1K │ ╰───────────────────────────────────────────────────╯
+╰────────────────────────────────────────────────────────────────╯ ╭ Tables kept · t[v][k]  3 · 3.9 KB ────────────────╮
+╭ over t[k][v]  by n · log scale · above 1 is worse ─────────────╮ │       2 × {hash 100} slots  1.6 KB each  tvk:20 < │
+│ 1.11x│┌─────────────┐             ⡇                            │ │                                                   │
+│      ││■ t[k][v] = 1│⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢀⣀⠤⠒• │ │                                                   │
+│      ││■ t[v][k]    │             ⡇                  ⣀⠤⠒⠊⠁     │ │                                                   │
+│      │└─────────────┘             ⡇             ⣀⠤⠔⠊⠉          │ │                                                   │
+│ 0.71x│                            ⡇        ⣀⡠⠔⠒⠉               │ ╰───────────────────────────────────────────────────╯
+│      │                            ⡇   ⢀⡠⠤⠒⠉                    │ ╭ Notes ────────────────────────────────────────────╮
+│      │•⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀•⠤⠒⠉⠁                        │ │ ◇ a fixture: the numbers are made up              │
+│ 0.45x│                            ⡇                          n │ │                                                   │
+│      └──────────────────────────────────────────────────────── │ │                                                   │
+│     10                          100                         1K │ │                                                   │
+╰────────────────────────────────────────────────────────────────╯ ╰───────────────────────────────────────────────────╯
+ ↑↓ variant  ←→ size  enter open  D diff   │   m metric  f scripts  / find  y copy  t theme  ? help  q quit

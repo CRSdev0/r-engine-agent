@@ -1,0 +1,160 @@
+# Topic: a light userdata key inside the module hashes by its registration index, not its offset
+#
+# What it does: a light userdata key whose address lies inside the module (a static mlua or the engine keys the registry by, a
+# function's code) hashes by its place in the order the process first used such keys while registration was open; the host closes it
+# (lua_closelightudkeys) once its first engine VM is made, on one thread, so the order is the same in every build and on any number
+# of threads. A key first used after that hashes into one shared slot (lua_lightudfallbacks counts them). 38 hashed it by its offset
+# from the module's base, which any change to the build moves (an unrelated static added moved a client's collector work and heap).
+# R_ENGINE_HASH_LIGHTUD_OFFSET=1 hashes by the offset, as 38 did.
+#
+# Why upstream lacks it: upstream hashes by address, and a game never depends on the collector's pace being the same in two builds.
+
+diff --git a/luau/VM/include/lua.h b/luau/VM/include/lua.h
+index 2a4eb3ea3..b6047cec1 100644
+--- a/luau/VM/include/lua.h
++++ b/luau/VM/include/lua.h
+@@ -787,6 +787,13 @@ LUA_API int lua_gcstate(lua_State* L);
+ */
+ 
+ LUA_API void lua_setmemcat(lua_State* L, int category);
++// Light userdata keys inside the module registered so far keep their place; any first used from now on hashes into one shared slot
++// (r-engine closes it once its first engine VM is made: ltable.cpp)
++LUA_API void lua_closelightudkeys(void);
++// How many hashes of a key inside the module used that shared slot (a key the host did not register before it closed)
++LUA_API unsigned int lua_lightudfallbacks(void);
++// Tests: `hook` is told each key that hashes into that shared slot
++LUA_API void lua_setlightudfallbackhook(void (*hook)(const void* key));
+ LUA_API size_t lua_totalbytes(lua_State* L, int category);
+ 
+ // measure the allocation rate in bytes/sec
+diff --git a/luau/VM/src/ltable.cpp b/luau/VM/src/ltable.cpp
+index 1778420bb..ed05d74aa 100644
+--- a/luau/VM/src/ltable.cpp
++++ b/luau/VM/src/ltable.cpp
+@@ -287,6 +287,8 @@ struct LightudHash
+     uintptr_t size;
+     unsigned int seed;
+     bool byaddress;
++    // R_ENGINE_HASH_LIGHTUD_OFFSET=1: a key inside the module hashes by its offset, as before its registration index (lightudindex)
++    bool byoffset;
+ };
+ 
+ #if defined(_WIN32)
+@@ -352,6 +354,7 @@ static LUAU_NOINLINE const LightudHash& lightudinit()
+     std::call_once(once, []
+     {
+         lightud.byaddress = getenv("R_ENGINE_HASH_ADDRESS") != nullptr;
++        lightud.byoffset = getenv("R_ENGINE_HASH_LIGHTUD_OFFSET") != nullptr;
+         lightud.seed = getenv("R_ENGINE_HASH_SEED") ? unsigned(atoi(getenv("R_ENGINE_HASH_SEED"))) * 0x2545f491u : 0u;
+         if (!lightud.byaddress)
+             findmodule(lightud);
+@@ -380,12 +383,108 @@ static LUAU_NOINLINE LuaNode* hashlightudoutside(const LuaTable* t, const void*
+     return hashpow2(t, mixid((id ^ 0x5bd1e995u) * 0x9e3779b1u));
+ }
+ 
++// A light userdata key inside the module (a static mlua or the engine keys the registry by, or a function's code) hashes by its
++// registration index: its place in the order the process first used such keys while registration was open, not its offset in the
++// image, which moves with any change to the build (an unrelated static added moved a client's collector work and heap: the
++// registry's slots, the order the collector marks it in and so when a step comes due). The host closes registration
++// (lua_closelightudkeys) once its first engine VM is made, on one thread before any other VM steps, so the order is the same in every
++// run of every build and on any number of threads; a key first used after that hashes into one shared slot (lua_lightudfallbacks
++// counts them: a test that sees one finds a key the host should register). R_ENGINE_HASH_LIGHTUD_OFFSET=1 hashes by the offset.
++struct LightudKeys
++{
++    static const unsigned int SLOTS = 1024;
++    std::atomic<const void*> keys[SLOTS];
++    unsigned int indices[SLOTS];
++    unsigned int count;
++    std::atomic<bool> closed;
++    std::atomic<unsigned int> fallbacks;
++    std::mutex insert;
++};
++
++static LightudKeys lightudkeys;
++
++static LUAU_FORCEINLINE unsigned int lightudslot(const void* p)
++{
++    uint64_t x = uint64_t(uintptr_t(p)) >> 2;
++    x ^= x >> 29;
++    x *= 0xbf58476d1ce4e5b9ull;
++    x ^= x >> 32;
++    return unsigned(x) & (LightudKeys::SLOTS - 1);
++}
++
++// p's registration index (from 1), registered now while registration is open; 0 when it was closed before p's first use
++static unsigned int lightudindex(const void* p)
++{
++    unsigned int slot = lightudslot(p);
++    for (unsigned int i = 0; i < LightudKeys::SLOTS; i++)
++    {
++        unsigned int at = (slot + i) & (LightudKeys::SLOTS - 1);
++        const void* key = lightudkeys.keys[at].load(std::memory_order_acquire);
++        if (key == p)
++            return lightudkeys.indices[at];
++        if (!key)
++            break;
++    }
++    if (lightudkeys.closed.load(std::memory_order_acquire))
++        return 0;
++    std::lock_guard<std::mutex> lock(lightudkeys.insert);
++    for (unsigned int i = 0; i < LightudKeys::SLOTS; i++)
++    {
++        unsigned int at = (slot + i) & (LightudKeys::SLOTS - 1);
++        const void* key = lightudkeys.keys[at].load(std::memory_order_relaxed);
++        if (key == p)
++            return lightudkeys.indices[at];
++        if (!key)
++        {
++            // (half full: the shared slot from here on)
++            if (lightudkeys.count + 1 >= LightudKeys::SLOTS / 2)
++                return 0;
++            lightudkeys.indices[at] = ++lightudkeys.count;
++            lightudkeys.keys[at].store(p, std::memory_order_release);
++            return lightudkeys.count;
++        }
++    }
++    return 0;
++}
++
++LUA_API void lua_closelightudkeys(void)
++{
++    lightudkeys.closed.store(true, std::memory_order_release);
++}
++
++// (tests: told each key that hashes into the shared slot, to name the path that used it first after registration closed)
++static std::atomic<void (*)(const void*)> lightudfallbackhook;
++
++LUA_API void lua_setlightudfallbackhook(void (*hook)(const void* key))
++{
++    lightudfallbackhook.store(hook, std::memory_order_release);
++}
++
++LUA_API unsigned int lua_lightudfallbacks(void)
++{
++    return lightudkeys.fallbacks.load(std::memory_order_relaxed);
++}
++
++static LUAU_NOINLINE LuaNode* hashlightudinside(const LuaTable* t, const void* p, uintptr_t offset, const LightudHash& h)
++{
++    if (h.byoffset)
++        return hashpointer(t, reinterpret_cast<const void*>(offset + h.seed));
++    unsigned int index = lightudindex(p);
++    if (index == 0)
++    {
++        lightudkeys.fallbacks.fetch_add(1, std::memory_order_relaxed);
++        if (void (*hook)(const void*) = lightudfallbackhook.load(std::memory_order_acquire))
++            hook(p);
++    }
++    return hashpow2(t, mixid((index ^ 0x6a09e667u) * 0x9e3779b1u));
++}
++
+ static LuaNode* hashlightud(const LuaTable* t, const void* p)
+ {
+     const LightudHash& h = LUAU_LIKELY(lightudready.load(std::memory_order_acquire)) ? lightud : lightudinit();
+     uintptr_t offset = uintptr_t(p) - h.base;
+     if (LUAU_LIKELY(offset < h.size))
+-        return hashpointer(t, reinterpret_cast<const void*>(offset + h.seed));
++        return hashlightudinside(t, p, offset, h);
+     return hashlightudoutside(t, p, h);
+ }
+ 

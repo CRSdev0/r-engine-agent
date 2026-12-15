@@ -1,0 +1,40 @@
+ ◆ r-engine profile   t[v][k] n=1000  ✓ run ok · Fixture.luau · 120 frames · 2.00 s                Studio work 6.814 ms
+  1 Overview  2 Flame  3 Calls  4 Source  5 Alloc  6 Heap  7 Timeline  8 Caches  9 Issues  d Diff  c Compare
+╭ Before → after  t[k][v] n=1000 → t[v][k] n=1000 ─────────────────────────────────────────────────────────────────────╮
+│ ◇ the first figure, the engine's counts and the functions' work cover phase steady; the rest cover the whole run     │
+│                                                                                                                      │
+│ the game's code, phase steady        10.60 ms → 4.214 ms    ▼    -60.2%                                              │
+│ engine: instances made                    100 → 10          ▼    -90.0%                                              │
+│ engine: instances destroyed               100 → 10          ▼    -90.0%                                              │
+│ engine: property writes                  3000 → 1200        ▼    -60.0%                                              │
+│ engine: parts moved                       600 → 300         ▼    -50.0%                                              │
+│ engine: pivots                             10 → 10                 same                                              │
+│ engine: emits                              50 → 50                 same                                              │
+│ Studio work                          13.20 ms → 6.814 ms    ▼    -48.4%                                              │
+│ script instructions                     40.0K → 40.0K              same                                              │
+│ allocated                             2.63 MB → 63.6 KB     ▼    -97.6%                                              │
+│ allocations                             49.0K → 973         ▼    -98.0%                                              │
+│ reachable heap at end                 3.50 MB → 3.50 MB            same                                              │
+│ reachable objects at end                 4000 → 4000               same                                              │
+│ unswept garbage at end                50.0 KB → 50.0 KB            same                                              │
+│ the run's objects still reachable     60.0 KB → 60.0 KB            same                                              │
+│ collector cycles                            3 → 3                  same                                              │
+│ collector freed                       2.29 MB → 2.29 MB            same                                              │
+│ Studio work a frame (mean)           0.121 ms → 0.121 ms           same                                              │
+│ Studio work a frame (worst)          2.000 ms → 2.000 ms           same                                              │
+│ frames                                    120 → 120                same                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Moved  3 · own Studio work · by the largest change ──────────────────────────────────────────────────────────────────╮
+│  Functions   Lines   Allocation sites                                                                                │
+│                                                                                                                      │
+│                               before       after        change                  calls    instructions                │
+│ ▌ anonymous  Main:22        4.000 ms     40.0 µs ▼   -3.960 ms   -99.0%   50.0K → 500   300.0K → 3000 ███████│       │
+│   rank  Main:20             3.000 ms    0.772 ms ▼   -2.228 ms   -74.2%           100           20.0K    ████│       │
+│   sort [C]                  0.200 ms      2.0 µs ▼   -0.198 ms   -99.0%       100 → 1               0       █│       │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ tab table  ↑↓ row  s sort  enter open  x side   │   m metric  f sc  t[k][v] → t[v][k] at n=1000 · c returns to Compare

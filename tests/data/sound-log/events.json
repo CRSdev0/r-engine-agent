@@ -1,0 +1,18 @@
+{
+  "output": [],
+  "soundVersion": 2,
+  "sounds": [
+    {"time":0.0,"frame":0,"event":"play","voice":1,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000007","volume":0.5,"groupVolume":0.5,"playbackSpeed":1.0,"timePosition":0.0,"looped":false,"playbackRegion":null,"loopRegion":null},
+    {"time":0.1,"frame":6,"event":"set","voice":1,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000007","volume":0.5,"groupVolume":0.5,"playbackSpeed":1.0,"timePosition":1.5,"looped":false,"playbackRegion":null,"loopRegion":null},
+    {"time":0.15,"frame":9,"event":"set","voice":1,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000007","volume":0.25,"groupVolume":0.5,"playbackSpeed":1.0,"timePosition":1.55,"looped":false,"playbackRegion":null,"loopRegion":null},
+    {"time":0.15,"frame":9,"event":"pause","voice":1,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000007","volume":0.25,"groupVolume":0.5,"playbackSpeed":1.0,"timePosition":1.55,"looped":false,"playbackRegion":null,"loopRegion":null},
+    {"time":0.2,"frame":12,"event":"resume","voice":1,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000007","volume":0.25,"groupVolume":0.5,"playbackSpeed":1.0,"timePosition":1.55,"looped":false,"playbackRegion":null,"loopRegion":null},
+    {"time":0.2,"frame":12,"event":"play","voice":2,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000006","volume":0.5,"groupVolume":1.0,"playbackSpeed":1.0,"timePosition":0.1,"looped":true,"playbackRegion":[0.1,0.4],"loopRegion":[0.2,0.33]},
+    {"time":0.65,"frame":39,"event":"end","voice":1,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000007","volume":0.25,"groupVolume":0.5,"playbackSpeed":1.0,"timePosition":2.0,"looped":false,"playbackRegion":null,"loopRegion":null},
+    {"time":1.2,"frame":72,"event":"set","voice":2,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000006","volume":0.5,"groupVolume":1.0,"playbackSpeed":2.0,"timePosition":0.32,"looped":true,"playbackRegion":[0.1,0.4],"loopRegion":[0.2,0.33]},
+    {"time":1.25,"frame":75,"event":"stop","voice":2,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000006","volume":0.5,"groupVolume":1.0,"playbackSpeed":2.0,"timePosition":0.29,"looped":true,"playbackRegion":[0.1,0.4],"loopRegion":[0.2,0.33]},
+    {"time":1.25,"frame":75,"event":"play","voice":3,"local":true,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000007","volume":0.25,"groupVolume":0.5,"playbackSpeed":1.0,"timePosition":0.0,"looped":false,"playbackRegion":null,"loopRegion":null},
+    {"time":1.25,"frame":75,"event":"play","voice":4,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000007","volume":0.25,"groupVolume":0.5,"playbackSpeed":1.0,"timePosition":1.5,"looped":false,"playbackRegion":null,"loopRegion":null},
+    {"time":1.28333,"frame":77,"event":"stop","voice":4,"local":false,"sound":"Workspace.Speaker.Tone","soundId":"rbxassetid://9100000007","volume":0.25,"groupVolume":0.5,"playbackSpeed":1.0,"timePosition":1.53333,"looped":false,"playbackRegion":null,"loopRegion":null}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+	"tops": [
+		"Lighting",
+		"ReplicatedStorage"
+	],
+	"all": [
+		"Value"
+	],
+	"at": {
+		"ReplicatedStorage/O2": [
+			"Value"
+		],
+		"Lighting": [
+			"ClockTime"
+		]
+	}
+}

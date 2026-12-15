@@ -1,0 +1,6 @@
+<roblox version="4">
+	<Item class="HttpService" referent="HttpService"><Properties>
+		<string name="Name">HttpService</string>
+		<bool name="HttpEnabled">true</bool>
+	</Properties></Item>
+</roblox>

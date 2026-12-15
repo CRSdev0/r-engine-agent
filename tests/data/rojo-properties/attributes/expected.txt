@@ -1,0 +1,45 @@
+ReplicatedStorage ReplicatedStorage
+ReplicatedStorage/AttrDot Folder
+ReplicatedStorage/AttrDot @a.b = number:1
+ReplicatedStorage/AttrEmptyName Folder
+ReplicatedStorage/AttrEmptyName @ = number:1
+ReplicatedStorage/AttrEnum Folder
+ReplicatedStorage/AttrEnum @e = EnumItem:Enum.Material.Neon
+ReplicatedStorage/AttrExplicit Folder
+ReplicatedStorage/AttrExplicit @bc = BrickColor:BrickColor(21)
+ReplicatedStorage/AttrExplicit @bool = boolean:false
+ReplicatedStorage/AttrExplicit @c3 = Color3:Color3(1,0,0.5)
+ReplicatedStorage/AttrExplicit @cf = CFrame:CFrame(1,2,3,0,-1,0,1,0,0,0,0,1)
+ReplicatedStorage/AttrExplicit @cs = ColorSequence:ColorSequence(0:Color3(1,0,0),1:Color3(0,1,0))
+ReplicatedStorage/AttrExplicit @f64 = number:0.10000000000000001
+ReplicatedStorage/AttrExplicit @font = Font:Font("rbxasset://fonts/families/GothamSSm.json",Enum.FontWeight.Bold,Enum.FontStyle.Italic)
+ReplicatedStorage/AttrExplicit @nr = NumberRange:NumberRange(1,2)
+ReplicatedStorage/AttrExplicit @ns = NumberSequence:NumberSequence(0:1:0,1:0:0)
+ReplicatedStorage/AttrExplicit @rect = Rect:Rect(Vector2(0,0),Vector2(1,1))
+ReplicatedStorage/AttrExplicit @str = string:"y"
+ReplicatedStorage/AttrExplicit @ud = UDim:UDim(0.5,10)
+ReplicatedStorage/AttrExplicit @ud2 = UDim2:UDim2(0,1,0.5,2)
+ReplicatedStorage/AttrExplicit @v2 = Vector2:Vector2(1,2)
+ReplicatedStorage/AttrExplicit @v3 = Vector3:Vector3(1,2,3)
+ReplicatedStorage/AttrF32 Folder
+ReplicatedStorage/AttrF32 @f32 = number:0.10000000149011612
+ReplicatedStorage/AttrI32 Folder
+ReplicatedStorage/AttrI32 @i32 = number:5
+ReplicatedStorage/AttrLongName Folder
+ReplicatedStorage/AttrLongName @aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = number:1
+ReplicatedStorage/AttrPart Part
+ReplicatedStorage/AttrPart @onPart = boolean:true
+ReplicatedStorage/AttrPlain Folder
+ReplicatedStorage/AttrPlain @b = boolean:true
+ReplicatedStorage/AttrPlain @big = number:1.0000000000000001e+300
+ReplicatedStorage/AttrPlain @empty = string:""
+ReplicatedStorage/AttrPlain @i = number:3
+ReplicatedStorage/AttrPlain @n = number:1.5
+ReplicatedStorage/AttrPlain @neg0 = number:0
+ReplicatedStorage/AttrPlain @s = string:"x"
+ReplicatedStorage/AttrRbx Folder
+ReplicatedStorage/AttrRbx @RBXName = number:1
+ReplicatedStorage/AttrSpace Folder
+ReplicatedStorage/AttrSpace @has space = number:1
+ReplicatedStorage/AttrsAndProp Folder
+ReplicatedStorage/AttrsAndProp @n = number:2

@@ -1,0 +1,26 @@
+# Topic: the allocation error a live client raises
+#
+# What it does: luaM_toobig raises `memory allocation error: block too big` for every allocation past a limit (a buffer over
+# 1 GB, a string, a userdata, an array's size), the text a live 0.749 client raises, where upstream's 0.749 names what was too
+# big and the limit (`buffer too big (exceeds maximum of 1073741824 bytes)`).
+#
+# Why upstream lacks it: the new text is an open-source change merged on 2026-12-03 (luau-lang/luau #2579), which the 0.749 tag
+# carries and Roblox's own release 749 does not: `buffer.create(2^30 + 1)` raises the old text on a 0.749.0.7491426 client and
+# server (tools/parity/probes/luau_749.luau). Drop the topic once a client raises upstream's text.
+
+diff --git a/luau/VM/src/lmem.cpp b/luau/VM/src/lmem.cpp
+index 7e1b584..8ec8d47 100644
+--- a/luau/VM/src/lmem.cpp
++++ b/luau/VM/src/lmem.cpp
+@@ -244,7 +244,10 @@ static_assert(offsetof(lua_Page, data) % 16 == 0, "data must be 16 byte aligned
+ 
+ l_noret luaM_toobig(lua_State* L, const char* msg, size_t max)
+ {
+-    luaG_runerror(L, "memory allocation error: %s (exceeds maximum of %zu bytes)", msg, max);
++    // a live client's text, whatever was too big (patches/luau/35-client-allocation-error.patch)
++    (void)msg;
++    (void)max;
++    luaG_runerror(L, "memory allocation error: block too big");
+ }
+ 
+ template<AllocationPath path, int type>

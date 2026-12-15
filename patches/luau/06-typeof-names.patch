@@ -1,0 +1,137 @@
+# Topic: the builtin typeof and the VM's messages name a host's values
+#
+# What it does: lua_settypeofnames, a table mapping a host's tables and userdata to the names its typeof gives them,
+# and a name for every vector, so a script's typeof (a fast call) answers as the host's typeof does, and the VM's and
+# the libraries' messages (luaT_objtypename: "attempt to get length of a RaycastParams value", "number expected, got
+# RaycastParams") name such a value as a client names its own types.
+#
+# Why upstream lacks it: the builtin reads only a value's own type name (and a userdata metatable's __type), and the
+# messages never read a name for a newproxy value (UTAG_PROXY), whose metatable a script may set.
+
+diff --git a/luau/VM/include/lua.h b/luau/VM/include/lua.h
+index fd05437..6024f78 100644
+--- a/luau/VM/include/lua.h
++++ b/luau/VM/include/lua.h
+@@ -403,6 +403,13 @@ LUA_API void lua_workmute(lua_State* L, int on);
+ // that must collect at the same points in every run gives it a clock of the work done instead. NULL restores the wall clock.
+ LUA_API void lua_setgcclock(lua_State* L, double (*clock)(void* ud), void* ud);
+ 
++// the names a host's typeof gives its own values, for the builtin typeof (a script's fast call) to give them too: the table at
++// `idx` maps a table or a userdata to its name, looked up before the value's own type name, and `vectorname` (NULL: none) names
++// every vector. The VM's and the libraries' messages name a table or a userdata by the table too ("attempt to get length of a
++// RaycastParams value", "number expected, got RaycastParams"). The table is held for the collector (a weak-keyed one keeps its
++// weak keys).
++LUA_API void lua_settypeofnames(lua_State* L, int idx, const char* vectorname);
++
+ ** memory statistics
+ ** all allocated bytes are attributed to the memory category of the running thread (0..LUA_MEMORY_CATEGORIES-1)
+ */
+diff --git a/luau/VM/src/lapi.cpp b/luau/VM/src/lapi.cpp
+index 2eb8b74..b79b881 100644
+--- a/luau/VM/src/lapi.cpp
++++ b/luau/VM/src/lapi.cpp
+@@ -1440,6 +1440,14 @@ void lua_setgcclock(lua_State* L, double (*clock)(void* ud), void* ud)
+     L->global->gcclockud = ud;
+ }
+ 
++void lua_settypeofnames(lua_State* L, int idx, const char* vectorname)
++{
++    const TValue* names = index2addr(L, idx);
++    api_check(L, ttistable(names));
++    L->global->typeofnames = hvalue(names);
++    L->global->vectortypename = vectorname ? luaS_new(L, vectorname) : NULL;
++}
++
+ int lua_gc(lua_State* L, int what, int data)
+ {
+     int res = 0;
+diff --git a/luau/VM/src/lbuiltins.cpp b/luau/VM/src/lbuiltins.cpp
+index 4e6885d..5c0eca5 100644
+--- a/luau/VM/src/lbuiltins.cpp
++++ b/luau/VM/src/lbuiltins.cpp
+@@ -888,6 +888,23 @@ static int luauF_typeof(lua_State* L, StkId res, TValue* arg0, int nresults, Stk
+ {
+     if (nparams >= 1 && nresults <= 1)
+     {
++        // (a host's names for its own values come first, as its typeof gives them: lua_settypeofnames)
++        global_State* g = L->global;
++        if (g->typeofnames && (ttistable(arg0) || ttisuserdata(arg0)))
++        {
++            const TValue* name = luaH_get(g->typeofnames, arg0);
++            if (ttisstring(name))
++            {
++                setobj2s(L, res, name);
++                return 1;
++            }
++        }
++        if (g->vectortypename && ttisvector(arg0))
++        {
++            setsvalue(L, res, g->vectortypename);
++            return 1;
++        }
++
+         const TString* ttname = luaT_objtypenamestr(L, arg0);
+ 
+         setsvalue(L, res, ttname);
+diff --git a/luau/VM/src/lgc.cpp b/luau/VM/src/lgc.cpp
+index 538ae8b..553c8a2 100644
+--- a/luau/VM/src/lgc.cpp
++++ b/luau/VM/src/lgc.cpp
+@@ -973,6 +973,11 @@ static void markroot(lua_State* L)
+ 
+     marktaggetmt(g);
+ 
++    // (a host's typeof names: lua_settypeofnames)
++    if (g->typeofnames)
++        markobject(g, g->typeofnames);
++    if (g->vectortypename)
++        markobject(g, g->vectortypename);
+     g->gcstate = GCSpropagate;
+ }
+ 
+diff --git a/luau/VM/src/lstate.cpp b/luau/VM/src/lstate.cpp
+index 7a3b590..724a947 100644
+--- a/luau/VM/src/lstate.cpp
++++ b/luau/VM/src/lstate.cpp
+@@ -229,6 +229,10 @@ lua_State* lua_newstate(lua_Alloc allocator, void* ud)
+     g->work = lua_WorkCounters();
+     g->gcclock = NULL;
+     g->gcclockud = NULL;
++    g->typeofnames = NULL;
++    g->vectortypename = NULL;
++    g->coldon = 0;
++    g->coldslot = 0;
+ 
+     g->lastprotoid = 1;
+     g->lastclassid = 1;
+diff --git a/luau/VM/src/lstate.h b/luau/VM/src/lstate.h
+index dc61540..47a8125 100644
+--- a/luau/VM/src/lstate.h
++++ b/luau/VM/src/lstate.h
+@@ -304,6 +304,8 @@ typedef struct global_State
+     double (*gcclock)(void* ud); // the clock the collector paces itself by (lua_setgcclock; NULL: lua_clock)
+     void* gcclockud;
+ 
++    struct LuaTable* typeofnames; // a host's names for its values, for the builtin typeof (lua_settypeofnames; NULL: none)
++    TString* vectortypename; // the name typeof gives a vector (NULL: the type's own)
+ } global_State;
+ // clang-format on
+ 
+diff --git a/luau/VM/src/ltm.cpp b/luau/VM/src/ltm.cpp
+index b8f3c88..c2eac4a 100644
+--- a/luau/VM/src/ltm.cpp
++++ b/luau/VM/src/ltm.cpp
+@@ -181,5 +181,13 @@ const TString* luaT_objtypenamestr(lua_State* L, const TValue* o)
+ 
+ const char* luaT_objtypename(lua_State* L, const TValue* o)
+ {
++    // (the VM's and the libraries' messages name a host's own tables and userdata as its typeof does, a newproxy value too:
++    // lua_settypeofnames)
++    if (LuaTable* names = L->global->typeofnames; names && (ttistable(o) || ttisuserdata(o)))
++    {
++        const TValue* name = luaH_get(names, o);
++        if (ttisstring(name))
++            return svalue(name);
++    }
+     return getstr(luaT_objtypenamestr(L, o));
+ }

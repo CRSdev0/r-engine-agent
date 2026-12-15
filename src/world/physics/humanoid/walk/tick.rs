@@ -1,0 +1,132 @@
+//! In an open world only the current fine tick may be known to be
+//! independent. Take targets from the actual motor rows after sensing and
+//! contact gathering. Other bodies, including other rigs, step normally.
+use glam::Vec3;
+use crate::State;
+use crate::world::physics::{Substep, body::{Bodies, BodyId}, rows::Row};
+use super::{Controllers, RUNNING, axis, supported_spin, suspension, torque};
+
+#[derive(Default)]
+pub(super) struct Ticks {
+    spans: Vec<Span>,
+    solved: Vec<Solved>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Span { start: usize, count: usize }
+
+struct Solved {
+    body: BodyId,
+    support: BodyId,
+    linear: Vec3,
+    spin: Vec3,
+}
+
+impl Span {
+    fn include(&mut self, ordinal: usize) {
+        if self.count == 0 { self.start = ordinal; }
+        self.count += 1;
+    }
+
+    fn solve(self, b: &Bodies, i: BodyId, rig: &super::Rig, rows: &[Row]) -> Option<Solved> {
+        // All rows on this endpoint must be this rig's. A motor contains one
+        // support row, up to two traction rows, two upright rows and yaw.
+        if !(4..=6).contains(&self.count) { return None; }
+        let block = rows.get(self.start..self.start + self.count)?;
+        let support = block[0].bodies[0];
+        let inv = b.inv_mass[i];
+        if b.meta[i].world != b.meta[support].world || b.meta[support].held || !b.meta[support].anchored || b.velocity.linear[support] != Vec3::ZERO || b.velocity.spin[support] != Vec3::ZERO
+            || !inv.is_normal() || inv <= 0.0 || rig.floor_part.and_then(|id| b.find(id)) != Some(support) { return None; }
+        let mut linear = b.velocity.linear[i];
+        let mut spin = b.velocity.spin[i];
+        let mut target = Vec3::ZERO;
+        let mut axes = 0;
+        for (index, row) in block.iter().enumerate() {
+            if row.mechanism != Some(rig.id) || !row.valid() || row.position_target.is_some() || row.compliance != 0.0
+                || row.impulse != 0.0 || row.magnitude_axes != 1 { return None; }
+            let equality = row.max_impulse == f32::INFINITY && row.min_impulse == f32::NEG_INFINITY;
+            if row.bodies == [support, i] {
+                let j = row.jacobian[1];
+                if axes != 0 || j.angular != Vec3::ZERO { return None; }
+                if index == 0 && j.linear == Vec3::Y && equality {
+                    spin = supported_spin(spin, linear.y, row.target, inv)?;
+                    linear.y = suspension(linear.y, row.target, inv);
+                } else if row.max_impulse.is_finite() && row.min_impulse == -row.max_impulse {
+                    if j.linear == Vec3::X { linear.x = axis(linear.x, row.target, inv, row.max_impulse); }
+                    else if j.linear == Vec3::Z { linear.z = axis(linear.z, row.target, inv, row.max_impulse); }
+                    else { return None; }
+                } else { return None; }
+            } else if row.bodies == [i, i] && equality && axes < 3 {
+                let j = row.jacobian[0];
+                if j.linear != Vec3::ZERO || j.angular != [Vec3::X, Vec3::Z, Vec3::Y][axes] { return None; }
+                target[[0, 2, 1][axes]] = row.target;
+                axes += 1;
+            } else { return None; }
+        }
+        if axes != 3 { return None; }
+        let spin = torque(spin, b.inv_inertia[i], target);
+        (linear.is_finite() && spin.is_finite()).then_some(Solved { body: i, support, linear, spin })
+    }
+}
+
+pub(in crate::world::physics) fn solve(state: &State, b: &mut Bodies, rows: &mut [Row], tick: Substep,
+    ordinary: impl FnOnce(&mut Bodies, &mut [Row])) {
+    let Some(handle) = &state.humanoids.control else { return ordinary(b, rows) };
+    let mut controls = handle.borrow_mut();
+    #[cfg(test)]
+    if let Some((id, name, samples)) = &mut controls.walkers.reads { samples.push(state.dom.part_frame(*id, *name)); }
+    solve_rows(&mut controls, b, rows, tick, ordinary);
+    let Controllers { rigs, walkers: batch, .. } = &mut *controls;
+    if !batch.slices.selected.is_empty() { batch.slices.finish(b, rigs, state.sched.frame, batch.check); }
+}
+
+// A staged body is held through emission and has no motor rows here. Other
+// rigs can still have independent rows, even if a script changed their pose.
+fn solve_rows(controls: &mut Controllers, b: &mut Bodies, rows: &mut [Row], tick: Substep,
+    ordinary: impl FnOnce(&mut Bodies, &mut [Row])) {
+    let Controllers { rigs, steady, translation, walkers: batch, .. } = controls;
+    if !batch.enabled || rigs.is_empty() || rows.is_empty() || steady.ordinary_rows() || translation.enabled {
+        return ordinary(b, rows);
+    }
+    let Ticks { spans, solved } = &mut batch.ticks;
+    spans.clear();
+    spans.resize(b.meta.len(), Span::default());
+    solved.clear();
+    for (index, row) in rows.iter().enumerate() {
+        let [a, d] = row.bodies;
+        if a >= spans.len() || d >= spans.len() { return ordinary(b, rows); }
+        spans[a].include(index);
+        if a != d { spans[d].include(index); }
+    }
+    for (index, r) in rigs.iter().enumerate() {
+        let Some(i) = r.binding.body.filter(|&i| b.live(i)) else { continue };
+        let m = &b.meta[i];
+        if r.drive.state != RUNNING || !r.drive.rotates || !r.feedback.ground || r.drive.walk.scaled() == Vec3::ZERO
+            || !m.valid || !m.prepared || !m.near || m.held || m.contact || m.pair_epoch == b.pair_epoch
+            || m.clock().starting(tick.index) != Some(1) { continue; }
+        if let Some(result) = spans[i].solve(b, i, r, rows) {
+            solved.push(result);
+            if let Some(stats) = &mut batch.stats && !std::mem::replace(&mut stats.seen[index], true) { stats.direct += 1; }
+        }
+    }
+    if !batch.check {
+        // The general solver ignores held endpoints. No contact or foreign
+        // row refers to one of these, and the hold ends before integration.
+        for result in solved.iter() { b.meta[result.body].held = true; }
+    }
+    ordinary(b, rows);
+    for result in solved.iter() {
+        let i = result.body;
+        if batch.check {
+            assert_eq!(b.velocity.linear[i].to_array().map(f32::to_bits), result.linear.to_array().map(f32::to_bits), "walk linear {i} tick {}", tick.index);
+            assert_eq!(b.velocity.spin[i].to_array().map(f32::to_bits), result.spin.to_array().map(f32::to_bits), "walk spin {i} tick {}", tick.index);
+        } else {
+            b.meta[i].held = false;
+            b.meta[i].constrained = true;
+            b.meta[result.support].constrained = true;
+            b.velocity.linear[i] = result.linear;
+            b.velocity.spin[i] = result.spin;
+        }
+    }
+    batch.direct_ticks += solved.len();
+}

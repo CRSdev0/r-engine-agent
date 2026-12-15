@@ -1,0 +1,115 @@
+# Topic: a host's check of getfenv and setfenv
+#
+# What it does: lua_setfenvguard registers a host function (process-wide) that the base library's getfenv calls with its answer
+# before it returns it, and setfenv calls with the function or thread whose environment it changes and the new environment before
+# it changes it, both in the library function's own frame, after the function's own checks. The host may replace getfenv's answer
+# or raise. lua_isworkexempt answers whether a Luau function is one a host marked as its own (lua_setworkexempt, 02-work-counters).
+#
+# Why: r-engine's harness runs in the game's VM at identity 2, and which of its modules' records code requires is decided by the calling
+# function's environment; game code must never obtain or set the harness's environments. The check sits inside the library's own
+# functions, so every other path (argument errors and their messages, positions and work counts, the safe-environment marks, cold
+# calls) is the library's own, unchanged; and a host can tell its own Luau frames from a script's by a mark no script can set.
+#
+# Why upstream lacks it: upstream has no host that runs code of different trust in one VM's environments.
+diff --git a/luau/VM/include/lua.h b/luau/VM/include/lua.h
+index 8884f69..32cf71b 100644
+--- a/luau/VM/include/lua.h
++++ b/luau/VM/include/lua.h
+@@ -401,6 +401,16 @@ LUA_API const lua_WorkCounters* lua_workcounters(lua_State* L);
+ LUA_API void lua_setworkexempt(lua_State* L, int idx);
+ // counts host calls for the script below the native function that asks, as if it had called exempt functions (a datatype operation served natively)
+ LUA_API void lua_workhostcalls(lua_State* L, int calls);
++// whether the value at idx is a Luau function a host marked as its own (lua_setworkexempt)
++LUA_API int lua_isworkexempt(lua_State* L, int idx);
++
++// a host's check of what the base library's getfenv answers and what its setfenv changes, for the whole process (NULL, the start:
++// none). getfenv calls it with 0 and its answer at the top of the stack, which it may replace; setfenv calls it with 1 and the
++// function whose environment changes below the new environment at the top, or with 2 and the new environment at the top for level 0
++// (the running thread's globals). It runs in the library function's own frame, after the function's own checks, so an error it
++// raises is positioned at the function's caller.
++typedef void (*lua_FenvGuard)(lua_State* L, int change);
++LUA_API void lua_setfenvguard(lua_FenvGuard guard);
+ // charges nanoseconds to the script below the native function that asks (a datatype operation priced from Studio's own cost; negative when
+ // the instructions that called it already count more than Studio spent on the whole operation)
+ LUA_API void lua_workhostnanos(lua_State* L, int nanos);
+diff --git a/luau/VM/src/lapi.cpp b/luau/VM/src/lapi.cpp
+index 9d5ff4a..f897b96 100644
+--- a/luau/VM/src/lapi.cpp
++++ b/luau/VM/src/lapi.cpp
+@@ -1620,6 +1620,12 @@ void lua_setworkexempt(lua_State* L, int idx)
+     setworkexempt(L, clvalue(o)->l.p);
+ }
+ 
++int lua_isworkexempt(lua_State* L, int idx)
++{
++    const TValue* o = index2addr(L, idx);
++    return isLfunction(o) && (clvalue(o)->l.p->flags & LUAU_PROTO_WORK_EXEMPT) != 0;
++}
++
+ void lua_workhostcalls(lua_State* L, int calls)
+ {
+     if (L->global->workoff)
+diff --git a/luau/VM/src/lbaselib.cpp b/luau/VM/src/lbaselib.cpp
+index d8b746f..a211e5b 100644
+--- a/luau/VM/src/lbaselib.cpp
++++ b/luau/VM/src/lbaselib.cpp
+@@ -10,6 +10,7 @@
+ #include "ltm.h"
+ #include "ludata.h"
+ 
++#include <atomic>
+ #include <ctype.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -154,6 +155,14 @@ static void pushscriptenv(lua_State* L)
+     lua_pushvalue(L, LUA_GLOBALSINDEX);
+ }
+ 
++// the host's check of getfenv's answer and of what setfenv changes (lua_setfenvguard)
++static std::atomic<lua_FenvGuard> fenvguard{NULL};
++
++void lua_setfenvguard(lua_FenvGuard guard)
++{
++    fenvguard.store(guard, std::memory_order_release);
++}
++
+ static int luaB_getfenv(lua_State* L)
+ {
+     getfunc(L, 1);
+@@ -169,6 +178,9 @@ static int luaB_getfenv(lua_State* L)
+             pushscriptenv(L);
+         }
+     }
++    // (the host's check: it may answer another environment, or raise)
++    if (lua_FenvGuard guard = fenvguard.load(std::memory_order_acquire))
++        guard(L, 0);
+     lua_setsafeenv(L, -1, false);
+     return 1;
+ }
+@@ -239,14 +251,25 @@ static int luaB_setfenv(lua_State* L)
+     getfunc(L, 0);
+     lua_pushvalue(L, 2);
+     lua_setsafeenv(L, -1, false);
++    lua_FenvGuard guard = fenvguard.load(std::memory_order_acquire);
+     if (lua_isnumber(L, 1) && lua_tonumber(L, 1) == 0)
+     {
+         // change environment of current thread: its script globals (the VM's globals the host's own code reads stay)
++        if (guard)
++            guard(L, 2);
+         lua_setthreadglobals(L, L);
+         return 0;
+     }
+-    else if (lua_iscfunction(L, -2) || lua_setfenv(L, -2) == 0)
++    else if (lua_iscfunction(L, -2))
+         luaL_error(L, "'setfenv' cannot change environment of given object");
++    else
++    {
++        // (the host's check, before the environment changes: it may raise)
++        if (guard)
++            guard(L, 1);
++        if (lua_setfenv(L, -2) == 0)
++            luaL_error(L, "'setfenv' cannot change environment of given object");
++    }
+     if (L->global->safebase != NULL)
+     {
+         const TValue* fn = L->top - 1;

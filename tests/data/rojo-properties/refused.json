@@ -1,0 +1,672 @@
+[
+	{
+		"name": "AttrI64",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {},
+			"$attributes": {
+				"i64": {
+					"Int64": 5
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Invalid property value: The instance ReplicatedStorage.AttrI64 had a property (Folder.Attributes) of type Attributes with a value that could not be written."
+	},
+	{
+		"name": "AttrEnumPlain",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {},
+			"$attributes": {
+				"e": {
+					"Enum": 288
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Invalid property value: The instance ReplicatedStorage.AttrEnumPlain had a property (Folder.Attributes) of type Attributes with a value that could not be written."
+	},
+	{
+		"name": "AttrV3i16",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {},
+			"$attributes": {
+				"v": {
+					"Vector3int16": [
+						1,
+						2,
+						3
+					]
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Invalid property value: The instance ReplicatedStorage.AttrV3i16 had a property (Folder.Attributes) of type Attributes with a value that could not be written."
+	},
+	{
+		"name": "AttrContent",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {},
+			"$attributes": {
+				"c": {
+					"ContentId": "rbxassetid://1"
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Invalid property value: The instance ReplicatedStorage.AttrContent had a property (Folder.Attributes) of type Attributes with a value that could not be written."
+	},
+	{
+		"name": "AttrArray",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {},
+			"$attributes": {
+				"a": [
+					1,
+					2,
+					3
+				]
+			}
+		},
+		"kind": "attribute",
+		"reason": "Cannot unambiguously resolve the value Array3([1.0, 2.0, 3.0])"
+	},
+	{
+		"name": "AttrArray2",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {},
+			"$attributes": {
+				"a": [
+					1,
+					2
+				]
+			}
+		},
+		"kind": "attribute",
+		"reason": "Cannot unambiguously resolve the value Array2([1.0, 2.0])"
+	},
+	{
+		"name": "AttrStrings",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {},
+			"$attributes": {
+				"a": [
+					"x"
+				]
+			}
+		},
+		"kind": "attribute",
+		"reason": "Cannot unambiguously resolve the value StringArray([\"x\"])"
+	},
+	{
+		"name": "AttrObject",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {},
+			"$attributes": {
+				"a": {
+					"x": 1
+				}
+			}
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "AttrNull",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {},
+			"$attributes": {
+				"a": null
+			}
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "AttrsNotObject",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$attributes": [
+				1
+			]
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "M",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$path": "src/c.luau",
+			"$properties": {
+				"RunContext": "Client"
+			}
+		},
+		"files": "emitFalse",
+		"kind": "property",
+		"reason": "Unknown property ModuleScript.RunContext"
+	},
+	{
+		"name": "UnknownImplicit",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Nope": 1
+			}
+		},
+		"kind": "property",
+		"reason": "Unknown property Part.Nope"
+	},
+	{
+		"name": "WrongBool",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Anchored": "yes"
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property Part.Anchored. Expected Bool, got a string"
+	},
+	{
+		"name": "WrongV3String",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Size": "big"
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property Part.Size. Expected Vector3, got a string"
+	},
+	{
+		"name": "WrongV3Two",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Size": [
+					1,
+					2
+				]
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property Part.Size. Expected Vector3, got an array of two numbers"
+	},
+	{
+		"name": "WrongUDim2Four",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "TextLabel",
+			"$properties": {
+				"Size": [
+					0,
+					1,
+					0,
+					2
+				]
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property TextLabel.Size. Expected UDim2, got an array of four numbers"
+	},
+	{
+		"name": "WrongUDim2Nested",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "TextLabel",
+			"$properties": {
+				"Size": [
+					[
+						0,
+						1
+					],
+					[
+						0,
+						2
+					]
+				]
+			}
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "WrongUDim",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "UIPadding",
+			"$properties": {
+				"PaddingTop": [
+					0,
+					5
+				]
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property UIPadding.PaddingTop. Expected UDim, got an array of two numbers"
+	},
+	{
+		"name": "WrongBrickName",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"BrickColor": "Bright red"
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property Part.BrickColor. Expected BrickColor, got a string"
+	},
+	{
+		"name": "WrongBrickNum",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"BrickColor": 21
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property Part.BrickColor. Expected BrickColor, got a number"
+	},
+	{
+		"name": "WrongText",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "TextLabel",
+			"$properties": {
+				"Text": 5
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property TextLabel.Text. Expected String, got a number"
+	},
+	{
+		"name": "WrongEnumNum",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Material": 288
+			}
+		},
+		"kind": "property",
+		"reason": "Invalid value for property Part.Material. Got a number but expected a member of the Material enum such as Air, Asphalt, Basalt, Brick, Cardboard, Carpet, CeramicTiles, ClayRoofTiles, Cobblestone, or 36 more"
+	},
+	{
+		"name": "WrongEnumName",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Material": "Nope"
+			}
+		},
+		"kind": "property",
+		"reason": "Invalid value for property Part.Material. Got Nope but expected a member of the Material enum such as Air, Asphalt, Basalt, Brick, Cardboard, Carpet, CeramicTiles, ClayRoofTiles, Cobblestone, or 36 more"
+	},
+	{
+		"name": "WrongEnumBool",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Material": true
+			}
+		},
+		"kind": "property",
+		"reason": "Invalid value for property Part.Material. Got a bool but expected a member of the Material enum such as Air, Asphalt, Basalt, Brick, Cardboard, Carpet, CeramicTiles, ClayRoofTiles, Cobblestone, or 36 more"
+	},
+	{
+		"name": "WrongRef",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "ObjectValue",
+			"$properties": {
+				"Value": "x"
+			}
+		},
+		"kind": "property",
+		"reason": "Cannot resolve Ref properties as a String.Use an attribute named `Rojo_Target_Value"
+	},
+	{
+		"name": "WrongRange",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "ParticleEmitter",
+			"$properties": {
+				"Lifetime": [
+					1,
+					2
+				]
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property ParticleEmitter.Lifetime. Expected NumberRange, got an array of two numbers"
+	},
+	{
+		"name": "WrongNumString",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "NumberValue",
+			"$properties": {
+				"Value": "1"
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property NumberValue.Value. Expected Float64, got a string"
+	},
+	{
+		"name": "WrongStrNum",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "StringValue",
+			"$properties": {
+				"Value": 1
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property StringValue.Value. Expected String, got a number"
+	},
+	{
+		"name": "WrongColorString",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Color": "red"
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property Part.Color. Expected Color3, got a string"
+	},
+	{
+		"name": "WrongTagsString",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {
+				"Tags": "a"
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property Folder.Tags. Expected Tags, got a string"
+	},
+	{
+		"name": "WrongNull",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "TextLabel",
+			"$properties": {
+				"Text": null
+			}
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "WrongArray4",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Size": [
+					1,
+					2,
+					3,
+					4
+				]
+			}
+		},
+		"kind": "property",
+		"reason": "Wrong type of value for property Part.Size. Expected Vector3, got an array of four numbers"
+	},
+	{
+		"name": "ParentProp",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {
+				"Parent": "x"
+			}
+		},
+		"kind": "property",
+		"reason": "Cannot resolve Ref properties as a String.Use an attribute named `Rojo_Target_Parent"
+	},
+	{
+		"name": "PropsArray",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": [
+				1
+			]
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "PropsNumber",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": 5
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "ModuleRunContext",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "ModuleScript",
+			"$properties": {
+				"RunContext": "Client"
+			}
+		},
+		"kind": "property",
+		"reason": "Unknown property ModuleScript.RunContext"
+	},
+	{
+		"name": "Workspace",
+		"at": null,
+		"node": {
+			"$properties": {
+				"Nope": 1
+			}
+		},
+		"kind": "property",
+		"reason": "Unknown property Workspace.Nope"
+	},
+	{
+		"name": "PartPhys",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"CustomPhysicalProperties": {
+					"PhysicalProperties": {
+						"density": 1,
+						"friction": 0.5,
+						"elasticity": 0.2,
+						"frictionWeight": 1,
+						"elasticityWeight": 1
+					}
+				}
+			}
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "ImgContent",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "ImageLabel",
+			"$properties": {
+				"ImageContent": {
+					"Content": "rbxassetid://8"
+				}
+			}
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "AttrsImplicitBare",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Folder",
+			"$properties": {
+				"Attributes": {
+					"a": 1
+				}
+			}
+		},
+		"kind": "project",
+		"reason": "Failed to deserialize JSON"
+	},
+	{
+		"name": "MisAnchored",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Anchored": {
+					"Float32": 1
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Property type mismatch: Expected Part.Anchored to be of type Bool, but it was of type Float32 on instance ReplicatedStorage.MisAnchored"
+	},
+	{
+		"name": "MisTransF64",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Transparency": {
+					"Float64": 0.5
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Property type mismatch: Expected Part.Transparency to be of type Float32, but it was of type Float64 on instance ReplicatedStorage.MisTransF64"
+	},
+	{
+		"name": "MisTransI32",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Transparency": {
+					"Int32": 1
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Property type mismatch: Expected Part.Transparency to be of type Float32, but it was of type Int32 on instance ReplicatedStorage.MisTransI32"
+	},
+	{
+		"name": "MisZI64",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "TextLabel",
+			"$properties": {
+				"ZIndex": {
+					"Int64": 3
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Property type mismatch: Expected TextLabel.ZIndex to be of type Int32, but it was of type Int64 on instance ReplicatedStorage.MisZI64"
+	},
+	{
+		"name": "MisMatString",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Material": {
+					"String": "Neon"
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Property type mismatch: Expected Part.Material to be of type Enum or EnumItem, but it was of type String on instance ReplicatedStorage.MisMatString"
+	},
+	{
+		"name": "MisTextBool",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "TextLabel",
+			"$properties": {
+				"Text": {
+					"Bool": true
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Property type mismatch: Expected TextLabel.Text to be of type String, ContentId, Tags, Attributes, MaterialColors, or BinaryString, but it was of type Bool on instance ReplicatedStorage.MisTextBool"
+	},
+	{
+		"name": "MisSizeI16",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "Part",
+			"$properties": {
+				"Size": {
+					"Vector3int16": [
+						1,
+						2,
+						3
+					]
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Property type mismatch: Expected Part.Size to be of type Vector3, but it was of type Vector3int16 on instance ReplicatedStorage.MisSizeI16"
+	},
+	{
+		"name": "MisBg",
+		"at": "ReplicatedStorage",
+		"node": {
+			"$className": "TextLabel",
+			"$properties": {
+				"BackgroundColor3": {
+					"Color3uint8": [
+						255,
+						0,
+						0
+					]
+				}
+			}
+		},
+		"kind": "write",
+		"reason": "Property type mismatch: Expected TextLabel.BackgroundColor3 to be of type Color3, but it was of type Color3uint8 on instance ReplicatedStorage.MisBg"
+	}
+]

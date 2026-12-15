@@ -1,0 +1,63 @@
+{
+	"name": "Probe",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"S": {
+				"$path": "src/a.server.luau",
+				"$properties": {
+					"RunContext": "Client"
+				}
+			},
+			"SL": {
+				"$path": "src/a.server.luau",
+				"$properties": {
+					"RunContext": "Legacy"
+				}
+			},
+			"C": {
+				"$path": "src/b.client.luau",
+				"$properties": {
+					"RunContext": "Server"
+				}
+			},
+			"CL": {
+				"$path": "src/b.client.luau",
+				"$properties": {
+					"RunContext": "Legacy"
+				}
+			},
+			"CN": {
+				"$className": "Script",
+				"$properties": {
+					"RunContext": "Client"
+				}
+			},
+			"LS": {
+				"$className": "LocalScript",
+				"$properties": {
+					"RunContext": "Server"
+				}
+			},
+			"I": {
+				"$path": "src/I",
+				"$properties": {
+					"RunContext": "Client"
+				}
+			},
+			"J": {
+				"$path": "src/J",
+				"$properties": {
+					"RunContext": "Legacy"
+				}
+			},
+			"SD": {
+				"$path": "src/a.server.luau",
+				"$properties": {
+					"Disabled": true
+				}
+			}
+		}
+	},
+	"emitLegacyScripts": false
+}
