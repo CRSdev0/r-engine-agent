@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.90"
 publish = false
 license = "GPL-2.0-or-later"
-repository = "https://github.com/Anime-Vanguards/r-engine"
+repository = "https://github.com/CRSdev0/r-engine-agent"
 description = "An emulated Roblox engine that runs a game's own Luau offline: instances, reflection, signals, the scheduler, services, the 3D world and a recorder"
 
 [lib]

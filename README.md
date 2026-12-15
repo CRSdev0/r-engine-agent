@@ -20,6 +20,8 @@
 >   summary for agents.
 > - Release ZIP timestamps use real dates (`--date`, `SOURCE_DATE_EPOCH`, or the commit date).
 > - Cleaned repository layout and documentation for the above.
+> - Release pipeline fixed and a rolling prebuilt `canary` release (Linux x86_64, Windows x86_64, macOS arm64)
+>   so agents and containers do not need to compile Rust + Luau from source.
 >
 > See [docs/cli.md](docs/cli.md) for the full CLI reference (including
 > [Geometry diagnostics](docs/cli.md#geometry-diagnostics-r-engine-run---inspect)). Images are still produced
@@ -68,21 +70,32 @@ Every script-visible behavior is calibrated against Roblox Studio (or follows of
 
 ## Quick start
 
-### Option 1: Install a release binary
+### Option 1: Install a prebuilt binary (recommended for agents and containers)
 
-Download the zip for your platform from [Releases](https://github.com/Anime-Vanguards/r-engine/releases) and put `r-engine` on your `PATH`, or install with [Rokit](https://github.com/rojo-rbx/rokit) in `rokit.toml` (Aftman and Foreman also work):
+Download the zip for your platform from [Releases](https://github.com/CRSdev0/r-engine-agent/releases), or the
+rolling [canary](https://github.com/CRSdev0/r-engine-agent/releases/tag/canary) prerelease with stable URLs
+(`r-engine-canary-<os>-<arch>.zip` for Linux x86_64, Windows x86_64 and macOS arm64, plus `SHA256SUMS`). Extract
+`r-engine` (Linux/macOS) or `r-engine.exe` (Windows) and put it on your `PATH`. On Linux x86_64:
 
-```toml
-r-engine = "Anime-Vanguards/r-engine@0.1.0"
+```sh
+curl -fL -o r-engine-canary-linux-x86_64.zip \
+  https://github.com/CRSdev0/r-engine-agent/releases/download/canary/r-engine-canary-linux-x86_64.zip
+mkdir -p r-engine-bin
+unzip -o r-engine-canary-linux-x86_64.zip r-engine -d r-engine-bin
+chmod +x r-engine-bin/r-engine
+export PATH="$PWD/r-engine-bin:$PATH"
+r-engine --version
 ```
 
-For a build of `main` between releases, download `r-engine-canary-<os>-<arch>.zip` from the nightly [canary](https://github.com/Anime-Vanguards/r-engine/releases/tag/canary) prerelease. It is not tested as a release and may break.
+The canary is a build of `main` (not a versioned release) and may break; it is built and smoke-tested on every
+platform by `.github/workflows/release.yml` before publishing. Upstream `r-engine` releases and Rokit packages live at
+[Anime-Vanguards/r-engine](https://github.com/Anime-Vanguards/r-engine) and do not include this fork's changes.
 
 Release binaries run standalone: caches go to `R_INTERFACE_STATE_DIR`, else `R_INTERFACE_CACHE_DIR`, else your per-user `r-engine` cache directory, and `--repo` refers only to input data. `--version`, `--help`, and stateless commands work without a cache folder. See [docs/building.md](docs/building.md#release-binaries) for state paths, requirements, and provenance verification.
 
-### Option 2: Build from source
+### Option 2: Build from source (only if you cannot use a prebuilt binary)
 
-Requires **Rust 1.90+** and a **C++ toolchain** for the vendored Luau VM ([docs/building.md](docs/building.md)):
+Requires **Rust 1.90+** (the release workflow pins 1.90.0) and a **C++ toolchain** for the vendored Luau VM ([docs/building.md](docs/building.md)). `.cargo/config.toml` disables Cargo's automatic cache cleaning so container builds on noatime mounts do not delete extracted crates with old mtimes:
 
 ```sh
 cargo build --release        # Builds target/release/r-engine(.exe)

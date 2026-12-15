@@ -4,9 +4,9 @@ How to install and verify prebuilt `r-engine` binaries, build from source, confi
 
 ## Release binaries
 
-[GitHub Releases](https://github.com/Anime-Vanguards/r-engine/releases) ship one flat zip per platform named `r-engine-<version>-<os>-<arch>.zip`. Extract `r-engine.exe` (Windows) or `r-engine` (Linux/macOS) onto your `PATH`.
+[GitHub Releases](https://github.com/CRSdev0/r-engine-agent/releases) ship one flat zip per platform. Extract `r-engine.exe` (Windows) or `r-engine` (Linux/macOS) onto your `PATH`.
 
-Between releases, the rolling [canary](https://github.com/Anime-Vanguards/r-engine/releases/tag/canary) prerelease publishes `r-engine-canary-<os>-<arch>.zip` with stable download URLs and `SHA256SUMS`. Canary builds are untested as releases and may break.
+The rolling [canary](https://github.com/CRSdev0/r-engine-agent/releases/tag/canary) prerelease publishes `r-engine-canary-<os>-<arch>.zip` (Linux `x86_64`, Windows `x86_64`, macOS `arm64`) with stable download URLs and `SHA256SUMS`. It is the recommended install for agents and ephemeral containers: no Rust, Cargo or C++ toolchain is needed. Canary builds are builds of `main`, not versioned releases, and may break; every platform is built and smoke-tested before publishing.
 
 ### Platforms
 
@@ -53,15 +53,16 @@ Windows verifies `--version` immediately after compiling. Pushes to the main bra
 Verify archive checksums against `SHA256SUMS` (`sha256sum -c SHA256SUMS` or `Get-FileHash <zip> -Algorithm SHA256`), then check GitHub build provenance:
 
 ```sh
-gh attestation verify <zip> -R Anime-Vanguards/r-engine
+gh attestation verify <zip> -R CRSdev0/r-engine-agent
 ```
 
 Each archive includes GPL-3.0-or-later license terms, notices, crate license texts, and `SOURCE.md` linking the exact commit, pinned crates, vendored native sources, and rebuild commands (see `tools/release/README.md`).
 
 ## Requirements
 
-- **Rust 1.90+** (edition 2024).
+- **Rust 1.90+** (edition 2024; the release workflow pins **1.90.0**, which is the tested toolchain for source builds).
 - **C++ toolchain** for compiling the Luau VM (Visual Studio MSVC Build Tools on Windows; `.cargo/config.toml` links Windows via `rust-lld`).
+- **Container/source-build note:** prefer the prebuilt canary above. If compiling from source in an ephemeral container, use Rust 1.90.0 and keep `.cargo/config.toml`'s `[cache] auto-clean-frequency = "never"` (it stops Cargo 1.88+ from deleting extracted crates with 2006 mtimes on `noatime` mounts mid-build; `CARGO_CACHE_AUTO_CLEAN_FREQUENCY=never` has the same effect).
 - **Git** (for the `r-object-mesh` dependency pulled from `r-object` under the `meshes` feature).
 - **Node.js 20+** (only needed for `tools/vendor.mjs`, parity scripts, and release/standalone smoke tests).
 

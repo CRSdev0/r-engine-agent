@@ -2,3 +2,10 @@
 # rebuild of r-engine and of each test binary (docs/building.md "Build")
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
+
+# Agent/container builds: keep Cargo's automatic global-cache cleaning off. Cargo 1.88+ deletes extracted registry
+# sources whose mtimes are older than its threshold; crates.io archives carry a 2006 mtime, and noatime mounts never
+# refresh atime, so a clean container can lose files inside zstd-sys/libc/num-traits mid-build. Prebuilt binaries are
+# the primary path (README "Option 1"); this keeps source builds safe too.
+[cache]
+auto-clean-frequency = "never"

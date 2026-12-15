@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.90"
 publish = false
 license = "GPL-2.0-or-later"
-repository = "https://github.com/Anime-Vanguards/r-engine"
+repository = "https://github.com/CRSdev0/r-engine-agent"
 description = "r-engine's profile viewer: a keyboard-driven terminal UI over profile directories, and the same screens rendered headless to PNG, SVG or text"
 
 [lib]
