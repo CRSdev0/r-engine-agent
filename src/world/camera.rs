@@ -92,6 +92,7 @@ impl Cameras {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 struct View {
     transform: Affine3A,
     tan_y: f32,
@@ -231,6 +232,65 @@ impl View {
 /// PlayerMouse's UnitRay: world/mouse.rs).
 pub fn viewport_ray(engine: &Engine, camera: InstanceId, x: f32, y: f32, depth: f32) -> (Vec3, Vec3) {
     view(engine, camera).ray(x, y, depth)
+}
+
+/// A camera's viewing parameters for a geometric diagnostic (`inspect.rs`): its world position, axes (`look` along the
+/// view direction), effective vertical field of view in degrees, viewport in whole pixels and near plane.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewInfo {
+    pub position: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub look: [f32; 3],
+    pub field_of_view_degrees: f32,
+    pub viewport: [f32; 2],
+    pub near_plane: f32,
+}
+
+/// A camera's projection kept for many points (`inspect.rs`), made once from what [`view_info`] reads
+#[derive(Clone, Copy, Debug)]
+pub struct Projector {
+    view: View,
+    info: ViewInfo,
+}
+
+impl Projector {
+    pub fn new(engine: &Engine, camera: InstanceId) -> Projector {
+        let view = view(engine, camera);
+        let m = view.transform.matrix3;
+        let info = ViewInfo {
+            position: view.transform.translation.to_array(),
+            right: Vec3::from(m.x_axis).to_array(),
+            up: Vec3::from(m.y_axis).to_array(),
+            look: (-Vec3::from(m.z_axis)).to_array(),
+            field_of_view_degrees: (2.0 * view.tan_y.atan()).to_degrees(),
+            viewport: [view.width, view.height],
+            near_plane: view.near,
+        };
+        Projector { view, info }
+    }
+
+    pub fn info(&self) -> ViewInfo {
+        self.info
+    }
+
+    /// A world point projected as the camera's projections project it: viewport pixels (x right, y down), depth in studs in
+    /// front of the camera (negative behind it) and whether it is in front and inside the viewport.
+    pub fn project(&self, point: Vec3) -> (f32, f32, f32, bool) {
+        let (at, visible) = self.view.project(point);
+        (at.x, at.y, at.z, visible)
+    }
+}
+
+/// The projection `camera` projects with ([`ViewInfo`])
+pub fn view_info(engine: &Engine, camera: InstanceId) -> ViewInfo {
+    Projector::new(engine, camera).info()
+}
+
+/// A world point projected by `camera` as its projections project it: viewport pixels (x right, y down), depth in studs in
+/// front of the camera (negative behind it) and whether it is in front and inside the viewport.
+pub fn project_point(engine: &Engine, camera: InstanceId, point: Vec3) -> (f32, f32, f32, bool) {
+    Projector::new(engine, camera).project(point)
 }
 
 fn point(at: Vec3, visible: bool) -> LuaResult<LuaMultiValue> {

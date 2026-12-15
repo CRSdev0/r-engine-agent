@@ -42,6 +42,8 @@ src/
   lua/                 Luau-facing API: Instance userdata, datatypes, globals, require, Luau stubs
   world/               3D world transforms, spatial queries and their broadphase, Camera projections, fields of view and moves, Humanoids
   record/              3D scene & timeline recorder (`r-engine record`)
+  inspect.rs           Geometric diagnostic report (`r-engine run --inspect [--inspect-svg]`): GUI draw order, clips,
+                       overlaps, issues, Workspace part projections, approximate SVG debug preview
   animation/           AnimationTracks, Animator stepping, KeyframeSequence & CurveAnimation loaders
   meshes.rs            EditableMesh and FileMesh snapshot export
   profile.rs           Simulation profiler (plus microprofile.rs, luau_profile.rs)

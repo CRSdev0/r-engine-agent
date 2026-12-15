@@ -654,6 +654,80 @@ fn corners(state: &State, layout: &Layout, ids: &Ids, id: InstanceId, w: f64, h:
     })
 }
 
+/// One GuiObject of the screen's draw order, with the clip a geometric diagnostic needs (inspect.rs)
+pub(crate) struct DrawObject {
+    pub id: InstanceId,
+    pub rect: [f64; 4],
+    pub matrix: Option<Transform>,
+    /// The entry's clip and every CanvasGroup it is drawn in, intersected, in screen pixels
+    pub clip: Option<[f64; 4]>,
+    pub culled: bool,
+    pub root: InstanceId,
+}
+
+fn intersect_clips(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let x1 = a[0].max(b[0]);
+    let y1 = a[1].max(b[1]);
+    let x2 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y2 = (a[1] + a[3]).min(b[1] + b[3]);
+    [x1, y1, (x2 - x1).max(0.0), (y2 - y1).max(0.0)]
+}
+
+/// The displayed LayerCollectors' GuiObjects in draw order, bottom first, as [`objects_at`] reads them, with the effective clip
+/// of each: its own clip and each CanvasGroup it is drawn in, intersected in screen pixels. Unlike the hit list, objects made
+/// since the last frame are included (the layout is laid out first), so a diagnostic sees the state as it is now.
+pub(crate) fn draw_order(engine: &Engine) -> Vec<DrawObject> {
+    let Some(ids) = ids(engine) else { return Vec::new() };
+    let roots = displayed_roots(engine, &engine.state.borrow(), &ids);
+    if engine.options.server() {
+        crate::gui::wake(engine);
+        for &root in &roots {
+            super::layout::ensure_uncharged(engine, root);
+        }
+    }
+    super::layout::update_all(engine);
+    let mut order: Vec<Entry> = Vec::new();
+    {
+        let layout_guard = engine.layout().borrow();
+        let Some(layout) = layout_guard.as_ref() else { return Vec::new() };
+        let state = engine.state.borrow();
+        if ids.BillboardGui.is_some() {
+            for place in world::places(engine, &state, layout, &ids, &roots) {
+                collect_root(engine, &state, layout, &ids, place.root, Some(&place), &mut order);
+            }
+        }
+    }
+    {
+        let screen = screen_order(engine, &ids);
+        order.extend(screen.iter().cloned());
+    }
+    order
+        .into_iter()
+        .map(|entry| {
+            let mut clip = entry.clip;
+            let mut group_culled = false;
+            if let Some(groups) = &entry.groups {
+                for group in groups.iter() {
+                    if group.culled {
+                        group_culled = true;
+                        break;
+                    }
+                    if let Some(rect) = group.rect {
+                        clip = Some(match clip {
+                            Some(current) => intersect_clips(current, rect),
+                            None => rect,
+                        });
+                    }
+                }
+            }
+            if group_culled {
+                clip = Some([0.0, 0.0, 0.0, 0.0]);
+            }
+            DrawObject { id: entry.id, rect: entry.rect, matrix: entry.matrix, clip, culled: entry.culled, root: entry.root }
+        })
+        .collect()
+}
+
 /// GetGuiObjectsAtPosition: the GuiObjects at the point (x, y) that `holder` (a BasePlayerGui or LayerCollector) holds or is the
 /// LayerCollector of, topmost first
 pub fn objects_at(engine: &Engine, holder: InstanceId, x: f64, y: f64) -> Vec<InstanceId> {

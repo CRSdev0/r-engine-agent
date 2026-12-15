@@ -32,6 +32,7 @@ pub mod files;
 pub mod gui;
 pub mod hostcall;
 pub mod images;
+pub mod inspect;
 pub mod instance;
 pub mod launch;
 pub mod lua;
@@ -116,6 +117,8 @@ mod script_start_tests;
 mod rojo_tests;
 #[cfg(test)]
 mod unemulated_tests;
+#[cfg(test)]
+mod inspect_tests;
 #[cfg(test)]
 mod luau_profile_tests;
 #[cfg(test)]

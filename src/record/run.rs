@@ -102,6 +102,10 @@ pub struct RecordArgs {
     /// `--fast-forward` (`run` only, server play run with physics off): skip frames that would do nothing, as Context.Advance
     /// does, without needing a harness wait (scheduler.rs `skip_idle_fast_forward`)
     pub fast_forward: bool,
+    /// `--inspect <file.json>` (`run` only): write the geometric diagnostic report at the end of the run (inspect.rs)
+    pub inspect: Option<PathBuf>,
+    /// `--inspect-svg <file.svg>` (`run` only): write the approximate geometry-only debug SVG from the same report
+    pub inspect_svg: Option<PathBuf>,
 }
 
 impl RecordArgs {
@@ -702,6 +706,23 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
     if fast_forward && args.iter().any(|a| a == "--profile" || a.starts_with("--profile=")) {
         return Err("--fast-forward cannot be combined with --profile: profiled frames are stepped one by one".into());
     }
+    let inspect = value("--inspect").map(PathBuf::from);
+    let inspect_svg = value("--inspect-svg").map(PathBuf::from);
+    if args.iter().any(|a| a == "--inspect") && inspect.is_none() {
+        return Err("--inspect needs a file path for the JSON report".into());
+    }
+    if args.iter().any(|a| a == "--inspect-svg") && inspect_svg.is_none() {
+        return Err("--inspect-svg needs a file path for the SVG preview".into());
+    }
+    for (flag, path) in [("--inspect", &inspect), ("--inspect-svg", &inspect_svg)] {
+        let Some(path) = path else { continue };
+        if path.as_os_str().is_empty() || path == std::path::Path::new("-") {
+            return Err(format!("{flag} needs a file path (the run's summary is printed on stdout as JSON)"));
+        }
+        if record {
+            return Err(format!("{flag} is a run option: a recording writes scene.rbxm and playback.json, not a diagnostic report"));
+        }
+    }
     let (record_server, record_client) = match value("--record-side").as_deref() {
         None | Some("client") => (false, None),
         Some(side) if !(loopback && record) && (side == "server" || side.starts_with("client:")) => return Err("--record-side is a loopback recording's (record --run-context loopback)".into()),
@@ -766,7 +787,7 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
         .map(|text| text.parse::<usize>().ok().filter(|&n| n > 0).ok_or("--max-output-bytes: not a positive byte count"))
         .transpose()?;
     let timing_check = record && (args.iter().any(|arg| arg == "--timing-check") || crate::env_track::var(crate::env_track::Key::R_ENGINE_TIMING_CHECK).as_deref() == Some("1"));
-    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward })
+    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward, inspect, inspect_svg })
 }
 
 /// The exit code of a run whose status is `error` (its harness or a frame failed), with its summary printed and
@@ -1176,6 +1197,10 @@ pub(crate) fn run_done(emulator: &Emulator, args: &RecordArgs, host: &Host, ran:
     if let Some(loopback) = crate::loopback::summary(engine) {
         summary["runContext"] = json!("loopback");
         summary["loopback"] = loopback;
+    }
+    drop(state);
+    if args.inspect.is_some() || args.inspect_svg.is_some() {
+        summary["inspect"] = crate::inspect::write(engine, args.inspect.as_deref(), args.inspect_svg.as_deref())?;
     }
     let output = spooled.map(|spool| spool.finish()).transpose()?;
     Ok(Done { summary, line, checkpoint: ran.checkpoint, split: ran.split, framed: ran.framed, code: ran.code, unpreparable: ran.unchecked.clone(), output })

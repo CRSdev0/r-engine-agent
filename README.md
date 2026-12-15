@@ -1,4 +1,31 @@
-# r-engine — Emulated Roblox Engine in Rust
+# r-engine - Emulated Roblox Engine in Rust (modified for autonomous agents)
+
+> **Modified version of [Anime-Vanguards/r-engine](https://github.com/Anime-Vanguards/r-engine).**
+> This repository is a derivative work based on `r-engine` by Anime-Vanguards (GPL-2.0-or-later; see
+> [LICENSE](LICENSE), [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). All upstream
+> code, documentation and behavior belong to the original r-engine authors; this copy keeps the upstream
+> engine and adds agent-oriented tooling on top. The modifications were made with AI coding-agent assistance.
+>
+> **Changes in this modified version:**
+> - `r-engine run --inspect <out.json> [--inspect-svg <out.svg>]`: deterministic geometric diagnostic report
+>   (GUI draw order, rectangles, clips, overlaps, issues, text fit, Workspace part projections through the
+>   CurrentCamera) plus an explicitly approximate geometry-only SVG debug preview.
+> - `r-engine run --fast-forward`: skips idle frames of server play runs without physics, with the same
+>   clocks and Output as stepping every frame.
+> - `r-engine build --rojo <file.project.json> | --roots ... -o <out.rbxl|out.rbxlx>`: exports the mounted
+>   project as a place file (binary `.rbxl` or XML `.rbxlx`).
+> - `r-engine run|record --run-context loopback --boot-scripts`: boots the place's own scripts on each side
+>   before the harness starts.
+> - `r-engine profile report <dir> --json [--top N] [--out <file|->]`: compact deterministic JSON profile
+>   summary for agents.
+> - Release ZIP timestamps use real dates (`--date`, `SOURCE_DATE_EPOCH`, or the commit date).
+> - Cleaned repository layout and documentation for the above.
+>
+> See [docs/cli.md](docs/cli.md) for the full CLI reference (including
+> [Geometry diagnostics](docs/cli.md#geometry-diagnostics-r-engine-run---inspect)). Images are still produced
+> by the upstream contract: `r-engine record` + `r-object render` / `r-object video`. For the original
+> project, documentation and releases visit
+> [github.com/Anime-Vanguards/r-engine](https://github.com/Anime-Vanguards/r-engine).
 
 `r-engine` runs Roblox Luau code outside Roblox Studio and the Roblox client. It emulates Roblox instances (using Studio reflection properties, defaults, and events), Roblox datatypes, deferred signals, a virtual-time `RunService` scheduler, standard services (`TweenService`, `Players`, `CollectionService`, `HttpService`, ...), `require` over Rojo project layouts, 3D world queries (CFrames, raycasts, shape casts, particle emits, sounds), and a 3D recorder whose output [r-object](https://github.com/Anime-Vanguards/r-object) renders to video.
 

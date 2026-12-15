@@ -150,7 +150,7 @@ pub fn absolute_paths(args: &[String]) -> Vec<String> {
         result.push(args[index].clone());
         let Some(value) = args.get(index + 1) else { break };
         let converted = match key {
-            "--harness" | "--out" | "--dir" | "--dump-scene" | "--project" | "--snapshot" | "--snapshot-dir" | "--repo" | "--rojo" => Some(absolute(value)),
+            "--harness" | "--out" | "--dir" | "--dump-scene" | "--project" | "--snapshot" | "--snapshot-dir" | "--repo" | "--rojo" | "--inspect" | "--inspect-svg" => Some(absolute(value)),
             // the service runs in another folder, so a standalone client's relative file name must name the client's file;
             // a host keeps forwarding it unchanged
             "--frame-times" if crate::is_standalone_binary() => Some(absolute(value)),
@@ -840,7 +840,7 @@ mod tests {
 
     #[test]
     fn paths_are_made_absolute_and_other_arguments_kept() {
-        let args: Vec<String> = ["--harness", "h.luau", "--seconds", "2", "--context", "{\"A\":1}", "--roots", "a;b", "--mount", "ReplicatedStorage/X=dir", "--verbose", "--animations", "anims", "--out", "o", "--rojo", "game.project.json", "--rojo-at", "ServerStorage/Game", "--client-profile", "phone;me.json", "--client-profile", "{\"device\":{\"kind\":\"touch\"}}", "--client-profile", "console;{\"identity\":{\"name\":\"a;b\"}};you.json"]
+        let args: Vec<String> = ["--harness", "h.luau", "--seconds", "2", "--context", "{\"A\":1}", "--roots", "a;b", "--mount", "ReplicatedStorage/X=dir", "--verbose", "--animations", "anims", "--out", "o", "--rojo", "game.project.json", "--rojo-at", "ServerStorage/Game", "--inspect", "ins.json", "--inspect-svg", "ins.svg", "--client-profile", "phone;me.json", "--client-profile", "{\"device\":{\"kind\":\"touch\"}}", "--client-profile", "console;{\"identity\":{\"name\":\"a;b\"}};you.json"]
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -855,6 +855,8 @@ mod tests {
         assert!(at("--mount").starts_with("ReplicatedStorage/X=") && Path::new(at("--mount").split_once('=').unwrap().1).is_absolute());
         assert!(Path::new(&at("--rojo")).is_absolute());
         assert_eq!(at("--rojo-at"), "ServerStorage/Game");
+        assert!(Path::new(&at("--inspect")).is_absolute());
+        assert!(Path::new(&at("--inspect-svg")).is_absolute());
         // (a client profile's file absolute, its presets and inline JSON kept)
         let profiles: Vec<&String> = converted.iter().enumerate().filter(|(_, a)| *a == "--client-profile").map(|(i, _)| &converted[i + 1]).collect();
         let (preset, file) = profiles[0].split_once(';').unwrap();

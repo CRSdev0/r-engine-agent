@@ -278,6 +278,8 @@ Play runs accept `--physics on|off`. The default is off. Set `R_ENGINE_PHYSICS=1
 
 `--fast-forward` (`r-engine run` only; requires `--run-context server`, `--mode play` and physics off) skips the frames of the run in which nothing would run or change, without the harness having to call `Context.Advance` — the frames of a long `task.wait`/`task.delay` or of an idle end of a run cost no CPU, while every frame with a handler, timer, tween, animation, layout step, player event or other due work still steps normally. Clocks and Output are the same as stepping every frame, and it stops before any timer is due so timers resume at their frame. It never skips a busy `Heartbeat`, physics, a client/edit/loopback run or a recording (`record` refuses it), and cannot be combined with `--profile`. The clock is already virtual (the CLI does not sleep in real time): this option removes only idle frames, so active frames still cost their real CPU work (use `--native`, `--batch` workers or `--service` checkpoints for heavier simulations). The summary gains `fastForward: {skippedFrames, steppedFrames, skippedSeconds}`.
 
+`--inspect <file.json>` (`r-engine run` only) writes a deterministic geometric diagnostic report at the end of the run, and `--inspect-svg <file.svg>` writes an explicitly approximate, geometry-only SVG debug preview from the same report; see [Geometry diagnostics](#geometry-diagnostics-r-engine-run---inspect). Neither accepts `-` (the run summary is JSON on stdout), and `r-engine record` refuses both.
+
 - **Project & roots (`src/launch.rs`):** `--roots "<dir>;<dir>"` (Rojo service roots; omit to run harness + mounts only), `--project <dir>`, and `--place <name>`.
 - **Rojo project file:** `--rojo <file.project.json>` mounts the place a Rojo project file describes, instead of `--roots` (the two are refused together; `--mount` / `--instance` still apply, after it). Works for `run`, `record`, `serve --warm` and through `--service`.
   - A `"$className": "DataModel"` tree mounts each node's `$path` (a folder or file, relative to the project file) at the node's instance path, so `ReplicatedStorage.Shared`, `ServerScriptService.Server` and `StarterPlayer.StarterPlayerScripts.Client` hold what Rojo would put there. Files mount as they do below a `--roots` folder: `*.server.luau` / `*.client.luau` scripts, `init` files, `.model.json`, `.rbxm` / `.rbxmx`, JSON, TOML and YAML modules, `.meta.json` files beside them, and a folder's own `default.project.json`. The project file itself, like every JSON file Rojo reads, may use JSONC (comments, trailing commas, unquoted keys).
@@ -336,7 +338,7 @@ Play runs accept `--physics on|off`. The default is off. Set `R_ENGINE_PHYSICS=1
 
 `r-engine run` prints its summary as JSON on stdout (`r-engine record` too, and writes it as `summary.json`), and a one-line `r-engine: run ...` / `r-engine: record ...` status on stderr. Through `--service` the summary is the same.
 
-- `status` (`ok`, `yielded`, `error`), `failure` (how it failed), `harness`, `mode`, `frames`, `fps`, `duration`, and `errors`: the output lines of kind `error`. With `--fast-forward` (run only): `fastForward`: `skippedFrames` (idle frames skipped), `steppedFrames` (schedule frames actually stepped) and `skippedSeconds` (virtual time covered by skips).
+- `status` (`ok`, `yielded`, `error`), `failure` (how it failed), `harness`, `mode`, `frames`, `fps`, `duration`, and `errors`: the output lines of kind `error`. With `--fast-forward` (run only): `fastForward`: `skippedFrames` (idle frames skipped), `steppedFrames` (schedule frames actually stepped) and `skippedSeconds` (virtual time covered by skips). With `--inspect` / `--inspect-svg` (run only): `inspect`: `{json, svg, guiObjects, parts, overlaps, issues, issuesTruncated}` (`json` and `svg` only when that file was written; the paths absolute).
 - `clientProfile` (a run started with a `--client-profile` or `R_ENGINE_CLIENT_PROFILE` layer, `--device` or `R_ENGINE_DEVICE`): `sources`, `digest` and `profile`, the set fields of the client profile it started with. A recording's `clientProfile.profile.device.kind` is the device it ran on (`desktop` where it says none).
 - `output` (`r-engine run`; a recording's lines are in `events.json`): every line in the order written, `{kind, message, time[, trace][, side][, userId]}` (`userId`: a roster's client's). Kinds: `print`, `info`, `warn`, `error`, and `missing`.
 - **Unemulated members:** a member that a script uses and `r-engine` does not emulate reports itself ([engine.md](engine.md#design-principles)): a method nothing implements, such as `Humanoid:UnequipTools`; a stub that would otherwise do nothing; or, with physics off, what only physics decides of a member, such as the walk `Humanoid:MoveTo` starts. A method nothing implements answers a stand-in value of the type Roblox's reflection gives it (`false`, `0`, `""`, an empty table, a new instance, the enum's first item, a connection nothing fires, a frame later for a method that yields), so the next line runs as in Roblox, and nil where the type fixes no value; a stub returns what it did. The value is never Roblox's answer: a run that lists any member is not trustworthy for what depends on it. A member is named by the class that declares it (`BasePart.GetTouchingParts`, whether a script called it on a `Part` or a `WedgePart`), so it has one entry and one count. A member that Roblox's reflection data lists for the class and `r-engine` lacks altogether (StudioService's methods and events, which rbx-dom does not describe; `src/lua/listed_members.rs`) is one too: a method reads as a function whose call reports it, and a property's or an event's read reports it and then raises `is not a valid member` as before, or with `--unemulated error` raises `StudioService.GetUserId is not emulated`. Where the script's identity lacks a capability the member needs, it answers what a client does and reports nothing: a property's read raises `The current thread cannot read 'Secrets' (lacking capability RobloxScript)`, a method reads as a function whose call raises `cannot call`, an event as a signal whose `Connect` raises `cannot connect` (measured at identity 4: `studio_service_members.luau`). A name the data does not list (`GetUserID`) raises `is not a valid member` in both modes. Its first use writes an output line of kind `missing` (`Humanoid.UnequipTools is not emulated`, its `trace` the script position), which LogService never sees and `errors` doesn't count. Later uses only add to the count, except with `--unemulated error` (below). The summary's `unemulated` lists every member used, most used first, then by name:
@@ -348,6 +350,66 @@ Play runs accept `--physics on|off`. The default is off. Set `R_ENGINE_PHYSICS=1
   With `--unemulated error` the use raises instead of answering the stand-in or doing nothing: an ordinary Luau string error in the calling thread, `<script path>:<line>: Humanoid.UnequipTools is not emulated`, whose text after the position is the `missing` line's. `pcall` catches it, so a test runner fails only the test that used the member, and a method that would yield raises before it waits. Every use writes its own `missing` line, not only the first, where it happened in the output's order and with that use's position as its `trace`, also when the script catches the error: a runner that prints a marker as each test starts can read which test made a use. A member's lines are as many as its `count`. They have no cap of their own. Like printed lines they count towards the output limit of a `--batch` job (256 MiB), and a job that passes it fails, so a run that succeeds has every line. Every use `unemulated` counts raises, except one the engine makes itself with no script call to raise into (a tween's step, a joining player's character load), which is only written and counted. A stub that stays quiet because a client does nothing a script can see is the same in both modes.
 
   `member` and `count` are the fields r-interface's scene diagnostics list too; `first` is where a script first used it (`<script path>:<line>`, the script's path in the DataModel, as error positions name it; in a `loadstring` chunk, the chunk as Luau's own errors write it, `[string "Chunk"]:1`, a long name cut as Luau cuts it), or `null` when the engine itself did (a tween's step). A loopback run lists both sides' uses together. The key is left out when nothing unemulated was used, and the status line then has no count of them; otherwise it adds `; N unemulated` after the errors. A test runner can fail or warn on the key's presence.
+
+## Geometry diagnostics (`r-engine run --inspect`)
+
+`r-engine run --inspect <out.json>` writes a geometric diagnostic report at the end of the run (after the last frame; with `@done`, at that frame; for a loopback run, the client engine). `--inspect-svg <out.svg>` also writes an explicitly approximate, geometry-only SVG debug preview from the same report. Both are `run` options (`record` refuses them: a recording writes `scene.rbxm` and `playback.json`), create parent folders and write atomically. The report is for agents that would otherwise guess from a picture: it answers "is this GUI object on screen, clipped, rotated, overlapping or covering something?", "does this text fit?", "is this part in view, behind the camera, near-clipped, how much of the viewport does its box cover, and what is in front of it?" with deterministic JSON (two runs of the same harness write identical bytes).
+
+```sh
+r-engine run --harness Hud.luau --roots "game/shared;game/src" --seconds 2 \
+  --viewport 1280x720 --inspect out/inspect.json --inspect-svg out/inspect.svg
+```
+
+The JSON (`schema: 1`; camelCase keys) has:
+
+```json
+{
+  "schema": 1,
+  "runContext": "client",
+  "mode": "play",
+  "time": 0.1,
+  "screen": { "width": 800, "height": 600, "topbarInset": 0 },
+  "camera": {
+    "path": "Workspace.Camera", "position": [0, 0, 10], "right": [1, 0, 0], "up": [0, 1, 0], "look": [0, 0, -1],
+    "fieldOfView": 70, "viewport": [800, 600], "nearPlane": 0.1
+  },
+  "gui": {
+    "count": 2,
+    "drawOrder": [
+      {
+        "order": 0, "path": "Players.Player.PlayerGui.Hud.Panel", "class": "Frame", "root": "Players.Player.PlayerGui.Hud",
+        "rect": [100, 80, 200, 120], "matrix": [1, 0, 0, 1, 0, 0],
+        "corners": [[100, 80], [300, 80], [300, 200], [100, 200]], "screenRect": [100, 80, 200, 120], "rotation": 0,
+        "clip": null, "clippedRect": [100, 80, 200, 120], "visibleRect": [100, 80, 200, 120],
+        "onScreen": true, "culled": false, "zIndex": 1,
+        "backgroundColor": [1, 0, 0], "backgroundTransparency": 0, "text": null
+      }
+    ],
+    "overlaps": [{ "below": "…Panel", "above": "…Button", "belowOrder": 0, "aboveOrder": 1, "rect": [220, 120, 80, 50], "area": 4000 }],
+    "overlapCount": 1, "overlapsTruncated": false
+  },
+  "parts": {
+    "count": 1,
+    "items": [{
+      "path": "Workspace.Box", "class": "Part", "shape": "Block", "size": [2, 2, 2], "position": [0, 0, 0],
+      "color": [0.639, 0.635, 0.647], "transparency": 0, "anchored": true,
+      "projection": {
+        "onScreen": true, "behindCamera": false, "nearClipped": false,
+        "screenRect": [352.4, 252.4, 95.2, 95.2], "viewportRect": [352.4, 252.4, 95.2, 95.2], "screenAreaFraction": 0.0189,
+        "depth": 10, "distance": 10, "projectedCorners": [[361.05, 338.95], "… 8 corners, null behind the camera"]
+      }
+    }],
+    "nearestFirst": [0]
+  },
+  "issues": [{ "kind": "gui-offscreen", "path": "Players.Player.PlayerGui.Hud.Off", "order": 5 }],
+  "issuesTruncated": false
+}
+```
+
+- **GUI (`gui`):** every displayed GuiObject in the client's draw order, bottom to top, built from the same layout records and draw-order walk that `GetGuiObjectsAtPosition` answers from (`gui::hit`), with no hit-time filter for objects made since the frame. `rect` is the layout record's upright rectangle in the unrotated frame of its nearest rotated ancestor (screen pixels when unrotated); `matrix` is the affine transform `[a, b, c, d, e, f]` from that frame to screen pixels (`x' = a*x + c*y + e`, `y' = b*x + d*y + f`); `corners` are its top-left, top-right, bottom-right and bottom-left in screen pixels; `screenRect` is their axis-aligned bounding box; `rotation` is the accumulated rotation in degrees from `matrix`. `clip` is the effective axis-aligned clip in screen pixels: the object's own clip and every `CanvasGroup` it is drawn in, intersected (`null` with none); `clippedRect` is `screenRect` intersected with `clip`; `visibleRect` intersects that with the screen (`null` when empty); `onScreen` is `!culled && visibleRect != null`. `culled` is the hit walk's cull (a turned or `AutomaticSize` object outside its clip). `backgroundColor` and `backgroundTransparency` are the styled values a client draws; text objects (TextLabel, TextButton, TextBox) carry `text: {text, fontSize, bounds, fits, color, transparency}` where `bounds` is the laid-out text size, `fits` the layout's full `TextFits`, and `color`/`transparency` the styled text colour. `overlaps` lists pairs of unrelated (neither an ancestor of the other) on-screen objects whose `visibleRect` rectangles intersect, lower `order` in `below`, higher in `above`, with the intersection rectangle and area; at most 200 pairs are listed, `overlapCount` counts all of them and `overlapsTruncated` says whether the list was cut. `issues` names `gui-culled`, `gui-zero-size`, `gui-offscreen` objects and `text-does-not-fit` text objects (first 200, `issuesTruncated` if more). Hidden objects and disabled ScreenGuis are not in `drawOrder`; SurfaceGui objects are not drawn on the screen.
+- **Parts (`parts`):** every BasePart under the Workspace in tree order, with `shape` from the engine's collision shape classification (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`, `Truss`), `size`, `position`, `color`, effective `transparency` (`1 - (1 - Transparency) * (1 - LocalTransparencyModifier)`) and `anchored`. With a `Workspace.CurrentCamera`, `projection` projects the 8 corners of the part's `Size` box through the camera's calibrated projection (`world/camera.rs`): `screenRect` is the bounding box of the box clipped to the near plane (camera viewport pixels, before viewport clipping; `null` when nothing is in front), `viewportRect` clips it to the viewport (`null` when empty), `onScreen` is `viewportRect != null`, `behindCamera` is every corner behind the camera, `nearClipped` is any corner closer than the near plane (including behind the camera), `screenAreaFraction` is the viewport-rect area over the camera viewport area (an upper bound of the part's pixel coverage), `depth` is the center's depth along the look vector (negative behind the camera), `distance` is the center's distance, and `projectedCorners` are the 8 box corners (bit 0 = +X, bit 1 = +Y, bit 2 = +Z), `null` behind the camera. Without a `CurrentCamera`, `camera` and every `projection` are `null`. `nearestFirst` lists indices into `items` of parts in front of the camera (positive depth), nearest center depth first; behind-camera parts are left out.
+- **Limits:** the report describes geometry and properties, not pixels. GUI appearance (images, textures, glyph shapes, rounded corners, gradients, strokes, shadows, `Path2D`s, particles) is not modelled; text bounds come from the layout's measurement (real fonts are a host layouter's). Parts are their `Size` boxes (meshes, terrain, materials, lighting, decals, particles, trails and beams are not modelled) and 3D occlusion is only the depth order of those boxes, not a per-pixel test.
+- **SVG preview (`--inspect-svg`):** drawn from the same report: part boxes as wireframes far to near in their colours, GUI objects as coloured polygons with axis-aligned clip paths and plain system-font text, a visible "APPROXIMATE … not a Roblox render" banner, and `data-approximate="true"`. It is a debugging aid for a person looking at geometry, explicitly approximate, outside any golden checks, and never a Roblox render. For real images use `r-engine record` and `r-object render` / `r-object video` ([What a recording holds](#what-a-recording-holds-r-engine-record)).
 
 ## Exit codes
 
@@ -506,6 +568,7 @@ A `Sound` loads its `SoundId` while it is in the DataModel and plays on r-engine
 
 ## What is not simulated
 
+- Rendering: `r-engine` draws no pixels; images come from `r-engine record` with `r-object render` / `r-object video`. `r-engine run --inspect` reports geometry (GUI draw order, clips, overlaps, part projections) as JSON for agents, with an optional explicitly approximate SVG debug preview; see [Geometry diagnostics](#geometry-diagnostics-r-engine-run---inspect).
 - Particle/trail/beam visual simulation happens in `r-object`, not `r-engine` (`r-engine` records emits, switches, and transforms).
 - With physics off, free assemblies follow r-engine's free-fall rules. With physics on (`--physics on` or `R_ENGINE_PHYSICS=1`; early, off by default), the engine simulates rigid bodies as Roblox's current default solver does, measured on Studio 0.747: contacts, joints, five constraint types (hinge, ball socket, prismatic, cylindrical, universal), movers, touch events and Humanoid movement. A place saved with `Workspace.NextGenerationPhysicsSolver = Enabled`, or a run with `--physics-solver nextgen`, steps with Roblox's Next Generation Physics Solver (the Studio beta) instead, measured on Studio 0.749. Spring, rope, rod, torsion-spring and plane constraints are simulated only by the Next Generation solver: under the legacy solver they hold nothing, and the run's `unemulated` report lists each one that would act (Enabled, both attachments on two parts in the Workspace). Sliding-ball constraints are not simulated in either solver. [Physics](engine.md#physics)
 - Spatial queries treat `Block` as box, `Ball` as sphere, `Cylinder` as cylinder, wedges and corner wedges as their own shapes, and all other parts (`MeshPart`, unions) as oriented bounding boxes; with physics on, a `Raycast` meets a MeshPart's or union's saved collision pieces ([MeshPart and union physics](engine.md#meshpart-and-union-physics)).
