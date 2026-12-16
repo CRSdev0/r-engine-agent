@@ -150,7 +150,7 @@ pub fn absolute_paths(args: &[String]) -> Vec<String> {
         result.push(args[index].clone());
         let Some(value) = args.get(index + 1) else { break };
         let converted = match key {
-            "--harness" | "--out" | "--dir" | "--dump-scene" | "--project" | "--snapshot" | "--snapshot-dir" | "--repo" | "--rojo" | "--inspect" | "--inspect-svg" | "--scene-svg" | "--save-out" | "--summary-out" | "--json-out" => Some(absolute(value)),
+            "--harness" | "--out" | "--dir" | "--dump-scene" | "--project" | "--snapshot" | "--snapshot-dir" | "--repo" | "--rojo" | "--inspect" | "--inspect-svg" | "--scene-svg" | "--save-out" | "--summary-out" | "--json-out" | "--progress" => Some(absolute(value)),
             // the service runs in another folder, so a standalone client's relative file name must name the client's file;
             // a host keeps forwarding it unchanged
             "--frame-times" if crate::is_standalone_binary() => Some(absolute(value)),
@@ -840,7 +840,7 @@ mod tests {
 
     #[test]
     fn paths_are_made_absolute_and_other_arguments_kept() {
-        let args: Vec<String> = ["--harness", "h.luau", "--seconds", "2", "--context", "{\"A\":1}", "--roots", "a;b", "--mount", "ReplicatedStorage/X=dir", "--verbose", "--animations", "anims", "--out", "o", "--rojo", "game.project.json", "--rojo-at", "ServerStorage/Game", "--inspect", "ins.json", "--inspect-svg", "ins.svg", "--scene-svg", "plan.svg", "--save-out", "saved.rbxlx", "--summary-out", "summary.json", "--json-out", "alias.json", "--client-profile", "phone;me.json", "--client-profile", "{\"device\":{\"kind\":\"touch\"}}", "--client-profile", "console;{\"identity\":{\"name\":\"a;b\"}};you.json"]
+        let args: Vec<String> = ["--harness", "h.luau", "--seconds", "2", "--context", "{\"A\":1}", "--roots", "a;b", "--mount", "ReplicatedStorage/X=dir", "--verbose", "--animations", "anims", "--out", "o", "--rojo", "game.project.json", "--rojo-at", "ServerStorage/Game", "--inspect", "ins.json", "--inspect-svg", "ins.svg", "--scene-svg", "plan.svg", "--save-out", "saved.rbxlx", "--summary-out", "summary.json", "--json-out", "alias.json", "--progress", "progress.jsonl", "--client-profile", "phone;me.json", "--client-profile", "{\"device\":{\"kind\":\"touch\"}}", "--client-profile", "console;{\"identity\":{\"name\":\"a;b\"}};you.json"]
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -861,6 +861,7 @@ mod tests {
         assert!(Path::new(&at("--save-out")).is_absolute());
         assert!(Path::new(&at("--summary-out")).is_absolute());
         assert!(Path::new(&at("--json-out")).is_absolute());
+        assert!(Path::new(&at("--progress")).is_absolute());
         // (a client profile's file absolute, its presets and inline JSON kept)
         let profiles: Vec<&String> = converted.iter().enumerate().filter(|(_, a)| *a == "--client-profile").map(|(i, _)| &converted[i + 1]).collect();
         let (preset, file) = profiles[0].split_once(';').unwrap();

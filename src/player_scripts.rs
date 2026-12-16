@@ -30,6 +30,32 @@ use crate::{Engine, InstanceId};
 /// The names a server puts into `StarterPlayerScripts`, in its order
 pub const NAMES: [&str; 3] = ["PlayerModule", "PlayerScriptsLoader", "RbxCharacterSounds"];
 
+/// Whether a run asked for Roblox's default player scripts and where it got them ([`status`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    /// The run did not ask for them
+    #[default]
+    NotWanted,
+    /// The install's defaults were read
+    Loaded,
+    /// No Roblox Studio install was found
+    Missing,
+    /// An install was found but its defaults could not be read
+    Unreadable,
+}
+
+impl Status {
+    /// The name `summary.boot.playerScripts.status` writes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::NotWanted => "notWanted",
+            Status::Loaded => "loaded",
+            Status::Missing => "missing",
+            Status::Unreadable => "unreadable",
+        }
+    }
+}
+
 /// A script or folder of the defaults
 #[derive(Debug)]
 pub struct Node {
@@ -273,16 +299,31 @@ pub fn wanted(engine: &Engine, session: bool) -> bool {
 /// The install's defaults for `engine`'s run, or None after saying once that there are none
 fn found(engine: &Engine) -> Option<Arc<Defaults>> {
     let Some(root) = install() else {
+        engine.player_scripts_status.set(Status::Missing);
         engine.warn(MISSING);
         return None;
     };
     match defaults(&root) {
-        Ok(defaults) => Some(defaults),
+        Ok(defaults) => {
+            engine.player_scripts_status.set(Status::Loaded);
+            Some(defaults)
+        }
         Err(error) => {
+            engine.player_scripts_status.set(Status::Unreadable);
             engine.warn(format!("{MISSING_READ}: {error}"));
             None
         }
     }
+}
+
+/// Where `engine`'s run got Roblox's default player scripts ([`Status`]).
+pub fn status(engine: &Engine) -> Status {
+    engine.player_scripts_status.get()
+}
+
+/// The names of the defaults `engine`'s server inserted into `StarterPlayerScripts`, in insertion order.
+pub fn inserted(engine: &Engine) -> Vec<String> {
+    engine.player_scripts_inserted.borrow().clone()
 }
 
 /// What a run that wants the defaults and finds no install says
@@ -315,6 +356,7 @@ pub fn insert(engine: &Rc<Engine>) -> bool {
                 engine.default_sounds.set(true);
             }
             let _ = crate::lua::instance::set_parent(engine, made, Some(folder));
+            engine.player_scripts_inserted.borrow_mut().push(root.name.to_string());
         }
     }
     true

@@ -20,6 +20,10 @@
 >   `r-engine run --qa-exit` returns code `3` unless the verdict is `pass`. Batch and batch-stream results
 >   carry a compact `qa` block and the job code. QA metadata records engine version, initial random seed,
 >   simulated time/frame and a content fingerprint of explicit `--snapshot` files.
+> - Boot diagnostics and live progress: `summary.boot` reports per-side booted script counts (`eligible`,
+>   `started`, `failed` before frames), whether place scripts booted, and whether Roblox's default player
+>   scripts were wanted/loaded/missing plus inserted names. `r-engine run --progress <file.jsonl>` writes
+>   flushed JSONL lifecycle events (`start`, `mounted`, `boot`, `frame`, `finish`) for tailing one run.
 > - `r-engine run --batch-stream` is documented as the JSONL live-batch interface: one result line per job
 >   as soon as that job ends.
 > - `r-engine run --fast-forward`: skips idle frames of server play runs without physics, with the same
@@ -172,6 +176,7 @@ r-engine run --harness Probe.luau --rojo default.project.json
 - **Luau cost:** `--profile work` (alias `--profile-luau`) records per-function/line instructions and priced work; `r-engine profile report <dir> --json` prints a compact report. `os.clock` stays the deterministic game clock; host CPU/wall measurements come from `--profile cpu`/`--profile time`.
 - **QA verdicts:** harnesses record `Context.Pass/Fail/Unmeasured/Assert`; `summary.qa.verdict` is separate from `status: "ok"`, and `--qa-exit` returns exit code `3` unless the verdict is `pass` (including no assertions). See [QA assertions and verdicts](docs/cli.md#qa-assertions-and-verdicts---qa-exit).
 - **Live batch progress:** `r-engine run --batch-stream` reads JSONL jobs on stdin and writes one result line per job as soon as that job ends (first result can arrive before later jobs finish); docs in [Batch streams](docs/cli.md#batch-streams-r-engine-run---batch-stream).
+- **Boot diagnostics and single-run progress:** check `summary.boot` for booted script counts and default player-script status; pass `--progress out/progress.jsonl` to `r-engine run` to tail flushed JSONL events (`start`, `mounted`, `boot`, `frame`, `finish`) while the run is going. See [Boot diagnostics and live progress](docs/cli.md#boot-diagnostics-and-live-progress-summaryboot---progress).
 
 <img src="docs/media/r-engine-run.webp" width="100%" alt="A Luau harness that creates a Part, tweens it, raycasts at it and changes an attribute, and the JSON r-engine run prints for it">
 

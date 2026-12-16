@@ -114,6 +114,12 @@ pub struct Scripts {
     /// The connections each run made (a stop by Enabled false disconnects them)
     connections: FxHashMap<u32, Vec<ConnectionId>>,
     next: u32,
+    /// Scripts the place's boot found on this side ([`set_eligible`])
+    eligible: u32,
+    /// Script starts that compiled and launched
+    started: u32,
+    /// Script starts whose source failed to compile
+    failed: u32,
 }
 
 impl Scripts {
@@ -148,6 +154,26 @@ impl Scripts {
             _ => None,
         }
     }
+
+    /// Scripts the place's boot found on this side (0 when the place's scripts did not boot here)
+    pub fn eligible(&self) -> u32 {
+        self.eligible
+    }
+
+    /// Script starts that compiled and launched during the run
+    pub fn started(&self) -> u32 {
+        self.started
+    }
+
+    /// Script starts whose source failed to compile during the run
+    pub fn failed(&self) -> u32 {
+        self.failed
+    }
+}
+
+/// Records how many scripts the place's boot found on the side of `state` ([`Scripts::eligible`])
+pub fn set_eligible(state: &mut State, count: usize) {
+    state.scripts.eligible = u32::try_from(count).unwrap_or(u32::MAX);
 }
 
 /// A stretch of the engine's own boot work (a playing client's PlayerGui copies of StarterGui, a loopback join's copy): the
@@ -904,9 +930,19 @@ pub fn run_start(lua: &Lua, engine: &Rc<Engine>, key: u32) -> LuaResult<()> {
             let thread = lua.create_thread(chunk)?;
             set_thread(lua, &thread, globals.as_ref(), owner);
             crate::lua::globals::memory_category_from(lua, &thread, None);
+            {
+                let mut state = engine.state.borrow_mut();
+                state.scripts.started = state.scripts.started.saturating_add(1);
+            }
             crate::scheduler::resume(lua, engine, &thread, LuaMultiValue::new());
         }
-        Err(error) => engine.output_error_with_script(crate::scheduler::error_message(&error), None, None, false),
+        Err(error) => {
+            {
+                let mut state = engine.state.borrow_mut();
+                state.scripts.failed = state.scripts.failed.saturating_add(1);
+            }
+            engine.output_error_with_script(crate::scheduler::error_message(&error), None, None, false)
+        }
     }
     Ok(())
 }

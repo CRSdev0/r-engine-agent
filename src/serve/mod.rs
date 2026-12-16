@@ -959,7 +959,7 @@ fn run_job(name: &str, args: &[String], parked: &mut Option<prepare::Prepared>, 
             }
             None
         }
-        Ok((done, _)) if done.checkpoint => Some(Ahead { args: args.clone(), split: done.split, framed: done.framed, record }),
+        Ok((done, _)) if done.checkpoint && !args.iter().any(|arg| arg == "--progress") => Some(Ahead { args: args.clone(), split: done.split, framed: done.framed, record }),
         _ => None,
     };
     let mut stderr = crate::output::take_captured();

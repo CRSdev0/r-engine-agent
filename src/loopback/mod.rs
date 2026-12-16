@@ -531,6 +531,7 @@ pub fn recorded(engine: &Rc<Engine>) -> Rc<Engine> {
 pub fn boot(lua: &Lua, engine: &Rc<Engine>, side: Side) -> Result<(), String> {
     if side == Side::Server {
         let (scripts, _) = eligible(engine, side);
+        crate::scripts::set_eligible(&mut engine.state.borrow_mut(), scripts.len());
         for script in scripts {
             crate::scripts::start_now(lua, engine, script).map_err(|error| error.to_string())?;
         }
@@ -551,9 +552,13 @@ pub fn boot(lua: &Lua, engine: &Rc<Engine>, side: Side) -> Result<(), String> {
             replicate::load(engine, load);
             copy_player_scripts(engine);
             let (scripts, first) = eligible(engine, side);
+            crate::scripts::set_eligible(&mut engine.state.borrow_mut(), scripts.len());
             load_order(engine, &scripts[first..])
         }
-        None => load_order(engine, &scripts[first..]),
+        None => {
+            crate::scripts::set_eligible(&mut engine.state.borrow_mut(), scripts.len());
+            load_order(engine, &scripts[first..])
+        }
     };
     crate::scripts::open(&mut engine.state.borrow_mut());
     {

@@ -144,6 +144,9 @@ fn prepare_with(args: &[String], host: &Host, record: bool, host_call: bool) -> 
         return Err("a recorded clock (R_INTERFACE_CLOCK)".into());
     }
     let parsed = run::parse(&crate::launch::split_equals(args), record)?;
+    if parsed.progress.is_some() {
+        return Err("a run with --progress writes live progress and is not prepared ahead".into());
+    }
     crate::files::start_noting();
     crate::output::capture();
     let started = start(&parsed, host, record);

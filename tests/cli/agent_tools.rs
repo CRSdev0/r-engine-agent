@@ -37,6 +37,9 @@ fn capabilities_prints_a_json_manifest_on_stdout_only() {
     assert_eq!(report["run"]["limits"]["scriptTimeout"]["off"], 0);
     assert_eq!(report["run"]["physics"]["default"], "off");
     assert!(report["run"]["profiles"]["kinds"].as_array().unwrap().iter().any(|kind| kind == "work"));
+    assert_eq!(report["run"]["boot"]["summaryField"], "summary.boot");
+    assert_eq!(report["run"]["progress"]["flag"], "--progress <file.jsonl>");
+    assert_eq!(report["run"]["qa"]["schema"], 1);
     assert!(report["renderPolicy"]["diagnostics"].as_array().unwrap().iter().any(|item| item["flag"] == "--scene-svg <out.svg>"));
 }
 
@@ -200,6 +203,53 @@ fn qa_metadata_reports_version_seed_and_snapshot_fingerprint() {
 }
 
 #[test]
+fn boot_summary_and_progress_file_are_machine_readable() {
+    let root = scratch("boot-progress");
+    let harness = harness_file(
+        &root,
+        "Tiny.luau",
+        "return { Prepare = function(Context) end, Run = function(Context) Context.Pass('ok') task.wait(0.15) print('@done') end }\n",
+    );
+    let progress = root.join("out").join("progress.jsonl");
+    let done = r_engine(&root)
+        .args(["run", "--harness"])
+        .arg(&harness)
+        .arg("--roots")
+        .arg(root.join("empty"))
+        .args(["--seconds", "1", "--fps", "10", "--progress"])
+        .arg(&progress)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(done.stdout).unwrap();
+    let stderr = String::from_utf8(done.stderr).unwrap();
+    assert_eq!(done.status.code(), Some(0), "{stderr}\n{stdout}");
+    let summary: Json = serde_json::from_str(stdout.trim()).unwrap_or_else(|error| panic!("stdout JSON: {error}\n{stdout}"));
+    assert_eq!(summary["status"], "ok", "{summary}");
+    let boot = &summary["boot"];
+    assert_eq!(boot["schema"], 1, "{boot}");
+    assert_eq!(boot["runContext"], "client", "{boot}");
+    assert_eq!(boot["mode"], "play", "{boot}");
+    assert_eq!(boot["hasHarness"], true, "{boot}");
+    assert_eq!(boot["placeScriptsBooted"], false, "{boot}");
+    assert_eq!(boot["playerScripts"]["status"], "notWanted", "{boot}");
+    assert_eq!(boot["scripts"]["client"], serde_json::json!({ "eligible": 0, "started": 0, "failed": 0 }), "{boot}");
+    let lines: Vec<Json> = std::fs::read_to_string(&progress).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let names: Vec<&str> = lines.iter().map(|line| line["event"].as_str().unwrap()).collect();
+    assert_eq!(&names[..3], &["start", "mounted", "boot"], "{lines:?}");
+    assert_eq!(names.last(), Some(&"finish"), "{lines:?}");
+    assert!(names.contains(&"frame"), "{lines:?}");
+    let boot_event = lines.iter().find(|line| line["event"] == "boot").unwrap();
+    assert_eq!(boot_event["boot"], *boot, "{boot_event}");
+    let finish = lines.last().unwrap();
+    assert_eq!(finish["status"], "ok", "{finish}");
+    assert_eq!(finish["code"], 0, "{finish}");
+    assert_eq!(finish["frames"], summary["frames"], "{finish}");
+    assert_eq!(finish["qa"]["verdict"], "pass", "{finish}");
+    assert!(stderr.contains("r-engine: run"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn record_refuses_qa_assertions_and_qa_exit() {
     let root = scratch("qa-record");
     let harness = harness_file(&root, "QA.luau", "return function(Context)\n\tContext.Pass('x')\nend\n");
@@ -212,6 +262,9 @@ fn record_refuses_qa_assertions_and_qa_exit() {
     let refused = run(&["--qa-exit"]);
     assert_eq!(refused.status.code(), Some(1), "{}", String::from_utf8_lossy(&refused.stderr));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("--qa-exit is a run option"), "{}", String::from_utf8_lossy(&refused.stderr));
+    let no_progress = run(&["--progress", "progress.jsonl"]);
+    assert_eq!(no_progress.status.code(), Some(1), "{}", String::from_utf8_lossy(&no_progress.stderr));
+    assert!(String::from_utf8_lossy(&no_progress.stderr).contains("--progress is a run option"), "{}", String::from_utf8_lossy(&no_progress.stderr));
     let called = run(&[]);
     assert_eq!(called.status.code(), Some(1), "{}{}", String::from_utf8_lossy(&called.stdout), String::from_utf8_lossy(&called.stderr));
     let combined = format!("{}{}", String::from_utf8_lossy(&called.stdout), String::from_utf8_lossy(&called.stderr));

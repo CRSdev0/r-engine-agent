@@ -274,6 +274,194 @@ fn summary_out_flags_are_run_only_and_refuse_duplicates() {
 }
 
 #[test]
+fn boot_summary_reports_booted_scripts_player_scripts_and_compile_failures() {
+    let root = scratch("boot-summary");
+    let write = |path: &str, text: &str| {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("ServerScriptService/Main.server.luau", "print('server boot ok')");
+    write("ServerScriptService/Broken.server.luau", "local broken = (");
+    write("ReplicatedFirst/First.client.luau", "print('client first')");
+    write("StarterPlayer/StarterPlayerScripts/Main.client.luau", "print('client main')");
+    // A harness for the `--boot-scripts` variant (the place's scripts start before it).
+    let harness = root.join("Observer.luau");
+    std::fs::write(&harness, "return { Server = function() end, Client = function() end }").unwrap();
+    let run = |extra: &[&str]| {
+        let mut words: Vec<String> = ["--roots", &root.to_string_lossy(), "--seconds", "0.2", "--run-context", "loopback"]
+            .iter()
+            .map(|word| word.to_string())
+            .collect();
+        words.extend(extra.iter().map(|word| word.to_string()));
+        let args = run::parse(&words, false).unwrap();
+        run::run_only(&args, &Host::default()).unwrap()
+    };
+
+    // Without a harness the place's own scripts boot on both sides; one server script fails to compile.
+    let summary = run(&[]);
+    assert_eq!(summary["status"], "ok", "{summary}");
+    assert_eq!(summary["errors"], 1, "{summary}");
+    let boot = &summary["boot"];
+    assert_eq!(boot["schema"], 1, "{boot}");
+    assert_eq!(boot["runContext"], "loopback", "{boot}");
+    assert_eq!(boot["mode"], "play", "{boot}");
+    assert_eq!(boot["hasHarness"], false, "{boot}");
+    assert_eq!(boot["placeScriptsBooted"], true, "{boot}");
+    // (in tests no Studio install is found: the session wants the defaults and reports them missing)
+    assert_eq!(boot["playerScripts"], serde_json::json!({ "wanted": true, "status": "missing", "inserted": [] }), "{boot}");
+    assert_eq!(boot["scripts"]["server"], serde_json::json!({ "eligible": 2, "started": 1, "failed": 1 }), "{boot}");
+    assert_eq!(boot["scripts"]["client"], serde_json::json!({ "eligible": 2, "started": 2, "failed": 0 }), "{boot}");
+
+    // A harness with --boot-scripts boots the place first; a profile that says no keeps the defaults out.
+    let observed = run(&["--harness", &harness.to_string_lossy(), "--boot-scripts", "--client-profile", r#"{"playerScripts": false}"#]);
+    assert_eq!(observed["status"], "ok", "{observed}");
+    let boot = &observed["boot"];
+    assert_eq!(boot["hasHarness"], true, "{boot}");
+    assert_eq!(boot["placeScriptsBooted"], true, "{boot}");
+    assert_eq!(boot["playerScripts"], serde_json::json!({ "wanted": false, "status": "notWanted", "inserted": [] }), "{boot}");
+    assert_eq!(boot["scripts"]["server"], serde_json::json!({ "eligible": 2, "started": 1, "failed": 1 }), "{boot}");
+    assert_eq!(boot["scripts"]["client"], serde_json::json!({ "eligible": 2, "started": 2, "failed": 0 }), "{boot}");
+
+    // A harness without --boot-scripts boots no place scripts.
+    let un = run(&["--harness", &harness.to_string_lossy()]);
+    assert_eq!(un["status"], "ok", "{un}");
+    let boot = &un["boot"];
+    assert_eq!(boot["hasHarness"], true, "{boot}");
+    assert_eq!(boot["placeScriptsBooted"], false, "{boot}");
+    assert_eq!(boot["scripts"]["server"], serde_json::json!({ "eligible": 0, "started": 0, "failed": 0 }), "{boot}");
+    assert_eq!(boot["scripts"]["client"], serde_json::json!({ "eligible": 0, "started": 0, "failed": 0 }), "{boot}");
+
+    // A plain harness run reports its one side and no place script boot; its scripts have booted before frames.
+    let (plain, _, plain_dir) = run_harness("boot-plain", "return function() print('@done') end", &[]);
+    let boot = &plain["boot"];
+    assert_eq!(boot["runContext"], "client", "{boot}");
+    assert_eq!(boot["hasHarness"], true, "{boot}");
+    assert_eq!(boot["placeScriptsBooted"], false, "{boot}");
+    assert_eq!(boot["playerScripts"], serde_json::json!({ "wanted": false, "status": "notWanted", "inserted": [] }), "{boot}");
+    assert_eq!(boot["scripts"], serde_json::json!({ "client": { "eligible": 0, "started": 0, "failed": 0 } }), "{boot}");
+    let (server, _, server_dir) = run_harness("boot-plain-server", "return function() print('@done') end", &["--run-context", "server"]);
+    let boot = &server["boot"];
+    assert_eq!(boot["runContext"], "server", "{boot}");
+    assert_eq!(boot["scripts"], serde_json::json!({ "server": { "eligible": 0, "started": 0, "failed": 0 } }), "{boot}");
+    let _ = std::fs::remove_dir_all(&root);
+    for path in [plain_dir, server_dir] {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+#[test]
+fn progress_flag_writes_jsonl_lifecycle_events() {
+    let words = |list: &[&str]| list.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+    let base = ["--harness", "Harness.luau", "--roots", "empty", "--seconds", "0.1"];
+    let mut run = words(&base);
+    run.extend(["--progress", "out/progress.jsonl"].iter().map(|word| word.to_string()));
+    let args = run::parse(&run, false).unwrap();
+    assert_eq!(args.progress.as_deref(), Some(std::path::Path::new("out/progress.jsonl")));
+    let mut missing = words(&base);
+    missing.push("--progress".into());
+    let error = run::parse(&missing, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
+    let mut dash = words(&base);
+    dash.extend(["--progress", "-"].iter().map(|word| word.to_string()));
+    let error = run::parse(&dash, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
+    let mut record = words(&base);
+    record.extend(["--progress", "out/progress.jsonl"].iter().map(|word| word.to_string()));
+    let error = run::parse(&record, true).unwrap_err();
+    assert!(error.contains("run option"), "{error}");
+
+    // A harness that ends early with @done: milestones stop at the frame the run ended on.
+    let dir = scratch("progress-run");
+    let progress_path = dir.join("nested").join("progress.jsonl");
+    let harness = "return function() task.wait(0.45) print('@done') end";
+    let (summary, _, run_dir) = run_harness("progress-events", harness, &["--fps", "10", "--progress", &progress_path.to_string_lossy()]);
+    assert_eq!(summary["status"], "ok", "{summary}");
+    assert_eq!(summary["frames"], 6, "{summary}");
+    assert_eq!(summary["boot"]["runContext"], "client", "{summary}");
+    let text = std::fs::read_to_string(&progress_path).unwrap();
+    let events: Vec<Json> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("progress line is JSON: {error}: {line}")))
+        .collect();
+    assert!(events.len() >= 5, "{events:?}");
+    for line in &events {
+        assert_eq!(line["schema"], 1, "{line}");
+        assert!(line["event"].as_str().is_some(), "{line}");
+        assert!(line["wallSeconds"].as_f64().is_some_and(|seconds| seconds >= 0.0), "{line}");
+    }
+    let names: Vec<&str> = events.iter().map(|line| line["event"].as_str().unwrap()).collect();
+    assert_eq!(&names[..3], &["start", "mounted", "boot"], "{events:?}");
+    assert_eq!(names.last(), Some(&"finish"), "{events:?}");
+    let start = &events[0];
+    assert_eq!(start["command"], "run", "{start}");
+    assert_eq!(start["engineVersion"], env!("CARGO_PKG_VERSION"), "{start}");
+    assert_eq!(start["mode"], "play", "{start}");
+    assert_eq!(start["runContext"], "client", "{start}");
+    assert_eq!(start["seconds"].as_f64(), Some(1.0), "{start}");
+    assert_eq!(start["fps"].as_f64(), Some(10.0), "{start}");
+    assert_eq!(start["totalFrames"], 11, "{start}");
+    let boot = events.iter().find(|line| line["event"] == "boot").unwrap();
+    assert_eq!(boot["frame"], 1, "{boot}");
+    assert_eq!(boot["boot"], summary["boot"], "{boot}");
+    let frames: Vec<(u64, f64)> = events
+        .iter()
+        .filter(|line| line["event"] == "frame")
+        .map(|line| (line["frame"].as_u64().unwrap(), line["time"].as_f64().unwrap()))
+        .collect();
+    assert_eq!(frames.iter().map(|(frame, _)| *frame).collect::<Vec<_>>(), vec![2, 3, 4, 5, 6], "{events:?}");
+    assert!(frames.windows(2).all(|pair| pair[1].1 > pair[0].1), "{frames:?}");
+    let finish = events.last().unwrap();
+    assert_eq!(finish["status"], "ok", "{finish}");
+    assert_eq!(finish["frames"], 6, "{finish}");
+    assert_eq!(finish["errors"], 0, "{finish}");
+    assert_eq!(finish["code"], 0, "{finish}");
+    assert_eq!(finish["qa"]["verdict"], "none", "{finish}");
+    assert!(summary.get("progress").is_none(), "the progress path is not part of the summary: {summary}");
+
+    // A harness that fails still writes a finish event with the error and code 1.
+    let error_path = dir.join("error.jsonl");
+    let (failed, _, failed_dir) = run_harness("progress-error", "return function() error('boom') end", &["--progress", &error_path.to_string_lossy()]);
+    assert_eq!(failed["status"], "error", "{failed}");
+    let lines: Vec<Json> = std::fs::read_to_string(&error_path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let finish = lines.last().unwrap();
+    assert_eq!(finish["event"], "finish", "{finish}");
+    assert_eq!(finish["status"], "error", "{finish}");
+    assert_eq!(finish["code"], 1, "{finish}");
+    assert!(finish["failure"].as_str().is_some_and(|failure| failure.contains("boom")), "{finish}");
+
+    // A run that errors before producing a summary (here a harness file that does not exist) still ends the stream.
+    let setup_path = dir.join("setup-error.jsonl");
+    let missing_harness = dir.join("NoSuchHarness.luau");
+    let words: Vec<String> = [
+        "--harness",
+        &missing_harness.to_string_lossy(),
+        "--roots",
+        &dir.join("empty").to_string_lossy(),
+        "--seconds",
+        "0.1",
+        "--progress",
+        &setup_path.to_string_lossy(),
+    ]
+    .iter()
+    .map(|word| word.to_string())
+    .collect();
+    let args = run::parse(&words, false).unwrap();
+    let error = run::run_only(&args, &Host::default()).unwrap_err();
+    assert!(error.contains("NoSuchHarness") || !error.is_empty(), "{error}");
+    let lines: Vec<Json> = std::fs::read_to_string(&setup_path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let finish = lines.last().unwrap();
+    assert_eq!(finish["event"], "finish", "{finish}");
+    assert_eq!(finish["status"], "error", "{finish}");
+    assert_eq!(finish["code"], 1, "{finish}");
+    assert_eq!(finish["error"], error.as_str(), "{finish}");
+    let _ = std::fs::remove_dir_all(dir);
+    for path in [run_dir, failed_dir] {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+#[test]
 fn qa_assertions_record_statuses_details_evidence_and_verdict() {
     let harness = r#"
 return function(Context)

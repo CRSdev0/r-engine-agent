@@ -155,6 +155,26 @@ fn a_session_gets_the_default_player_scripts() {
     let _ = std::fs::remove_dir_all(&roots);
 }
 
+/// `summary.boot.playerScripts` says the defaults were loaded from the install and which names the server inserted
+#[test]
+fn boot_summary_reports_loaded_defaults_and_inserted_names() {
+    let install = install("install-boot-status");
+    let roots = place("place-boot-status", &[]);
+    let words: Vec<String> = ["--roots", &roots.to_string_lossy(), "--seconds", "0.2", "--run-context", "loopback"]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+    let args = run::parse(&words, false).unwrap();
+    let summary = player_scripts::tests::with_install(Some(install.clone()), || run::run_only(&args, &Host::default()).unwrap());
+    assert_eq!(summary["status"], "ok", "{summary}");
+    let player_scripts = &summary["boot"]["playerScripts"];
+    assert_eq!(player_scripts["wanted"], true, "{player_scripts}");
+    assert_eq!(player_scripts["status"], "loaded", "{player_scripts}");
+    assert_eq!(player_scripts["inserted"], serde_json::json!(["PlayerModule", "PlayerScriptsLoader", "RbxCharacterSounds"]), "{player_scripts}");
+    let _ = std::fs::remove_dir_all(&install);
+    let _ = std::fs::remove_dir_all(&roots);
+}
+
 /// A place's own child of a default's name, of any class, keeps that default out (measured: a ModuleScript PlayerModule, a
 /// Folder PlayerScriptsLoader); its own Animate keeps the character's default code out
 #[test]

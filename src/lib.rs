@@ -16,6 +16,7 @@
 
 pub mod alloc;
 pub mod animation;
+pub mod boot;
 pub mod boot_pack;
 pub mod boundary;
 pub mod build;
@@ -54,6 +55,7 @@ pub mod path2d;
 pub mod player_scripts;
 pub mod profile;
 pub mod profiler;
+pub mod progress;
 pub mod project;
 pub mod record;
 pub mod reflection;
@@ -1453,6 +1455,12 @@ pub struct Engine {
     pub(crate) has_parallel_pending: Cell<bool>,
     /// Roblox's default player scripts this run's server put in (player_scripts.rs): the default Animate's code comes from them
     pub(crate) player_animate: RefCell<Option<Arc<player_scripts::Defaults>>>,
+    /// Whether this run asked for Roblox's default player scripts and where they came from (player_scripts.rs)
+    pub(crate) player_scripts_status: Cell<player_scripts::Status>,
+    /// The names of the defaults this run's server inserted into StarterPlayerScripts
+    pub(crate) player_scripts_inserted: RefCell<Vec<String>>,
+    /// The `summary.boot` diagnostics captured once the harness and place scripts booted (record/run.rs)
+    pub(crate) boot_snapshot: RefCell<Option<serde_json::Value>>,
     /// This run's server put Roblox's default RbxCharacterSounds in (player_scripts.rs): its clients' character sounds are r-engine's
     /// own (world/character_sounds.rs), which count it as Roblox's and not the place's
     pub(crate) default_sounds: Cell<bool>,
@@ -1539,6 +1547,9 @@ impl Engine {
             has_actor_vm: Cell::new(false),
             has_parallel_pending: Cell::new(false),
             player_animate: RefCell::new(None),
+            player_scripts_status: Cell::new(player_scripts::Status::NotWanted),
+            player_scripts_inserted: RefCell::new(Vec::new()),
+            boot_snapshot: RefCell::new(None),
             default_sounds: Cell::new(false),
             game_env_meta: Cell::new(std::ptr::null()),
         }))
@@ -1649,6 +1660,7 @@ impl Engine {
         self.has_studio_vm.set(false);
         self.has_actor_vm.set(false);
         self.has_parallel_pending.set(false);
+        self.boot_snapshot.borrow_mut().take();
         self.game_env_meta.set(std::ptr::null());
     }
 

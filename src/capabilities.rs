@@ -44,7 +44,7 @@ pub fn report() -> Json {
             ]
         },
         "commands": {
-            "run": "Run a place/harness without recording; prints one JSON summary on stdout with a QA verdict block (summary.qa) and status/diagnostics on stderr.",
+            "run": "Run a place/harness without recording; prints one JSON summary on stdout with boot diagnostics (summary.boot), a QA verdict block (summary.qa) and status/diagnostics on stderr; --progress writes live JSONL lifecycle events.",
             "record": "Run a harness and write a deterministic scene.rbxm + playback.json recording for r-object.",
             "build": "Mount a project and export a .rbxl or .rbxlx place file without running scripts.",
             "lune": "Run standalone Lune scripts with the bundled Luau VM.",
@@ -54,12 +54,28 @@ pub fn report() -> Json {
         },
         "run": {
             "summary": {
-                "stdout": "one line of JSON (status, frames, output array, errors, qa, and optional inspect/sceneSvg/saveOut fields)",
+                "stdout": "one line of JSON (status, frames, output array, errors, boot, qa, and optional inspect/sceneSvg/saveOut fields)",
                 "stderr": "status line, profiler summaries and diagnostics; capture stdout and stderr separately",
                 "fileFlags": [
                     "--summary-out <file.json>",
                     "--json-out <file.json>"
                 ]
+            },
+            "boot": {
+                "summaryField": "summary.boot",
+                "schema": 1,
+                "fields": ["schema", "runContext", "mode", "hasHarness", "placeScriptsBooted", "playerScripts", "scripts"],
+                "playerScriptsStatuses": ["notWanted", "loaded", "missing", "unreadable"],
+                "scripts": "per side (server and client for loopback, one side otherwise): eligible (found by the place's boot), started (compiled and launched before frames), failed (compile errors before frames)",
+                "snapshot": "taken once before the frames; also the payload of the boot progress event"
+            },
+            "progress": {
+                "flag": "--progress <file.jsonl>",
+                "runOnly": true,
+                "format": "JSONL flushed per line; every line has schema, event and wallSeconds",
+                "events": ["start", "mounted", "boot", "frame", "finish"],
+                "cadence": "frame milestones at about 20 evenly spaced points across totalFrames (every frame for short runs)",
+                "notes": "creates parent folders and truncates the file; '-' is refused because stdout carries the summary; not part of the deterministic summary; each --batch job names its own file"
             },
             "qa": {
                 "schema": 1,
@@ -197,6 +213,10 @@ mod tests {
         assert_eq!(report["run"]["limits"]["maxScriptTimeouts"]["never"], 0);
         assert_eq!(report["run"]["limits"]["maxWallSeconds"]["off"], 0);
         assert_eq!(report["run"]["physics"]["default"], "off");
+        assert_eq!(report["run"]["boot"]["schema"], 1);
+        assert_eq!(report["run"]["boot"]["summaryField"], "summary.boot");
+        assert_eq!(report["run"]["progress"]["flag"], "--progress <file.jsonl>");
+        assert_eq!(report["run"]["progress"]["events"], serde_json::json!(["start", "mounted", "boot", "frame", "finish"]));
         assert_eq!(report["run"]["qa"]["schema"], 1);
         assert_eq!(report["run"]["qa"]["exitFlag"]["code"], 3);
         assert_eq!(report["run"]["qa"]["verdicts"], serde_json::json!(["pass", "fail", "unmeasured", "none"]));

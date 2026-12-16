@@ -78,6 +78,9 @@ r-engine profile report out/profile --json --top 20 --out out/profile.json
 
 # Structured QA verdict: run ok (engine) can still be QA FAIL; --qa-exit returns code 3
 r-engine run --harness Audit.luau --seconds 1 --qa-exit --summary-out out/audit.json
+
+# Live progress while a run goes; summary.boot reports booted script counts and player-script status
+r-engine run --harness Audit.luau --seconds 5 --progress out/progress.jsonl --summary-out out/summary.json
 ```
 
 **Building a place file (`r-engine build`):** `r-engine build <project options> -o <out.rbxl|out.rbxlx>` mounts the project through the same pipeline as `run` and `record` and writes it as a place file: `.rbxl` is the binary format, `.rbxlx` XML (chosen by the extension). It accepts the project options `--rojo <file.project.json>` (with `--rojo-at`), `--roots`, `--project`, `--place`, `--mount`, `--instance`, `--snapshot`, `--snapshot-dir`, `--assets-at` and `--assets` (through `--repo`/`--offline`/`--verbose` as for runs); at least one project source is required. No script runs and no player joins: the engine's starting instances (its `Camera`, default services, any local player) are left out, and only what the mount added or changed is written, including scripts' `Source`, attributes, tags, references, service and instance properties. Two builds of the same inputs are byte-identical, and loading the output as `--snapshot` gives the mounted project tree. The command prints one JSON summary on stdout (`status: "ok"`, `out` absolute path, `format` `rbxl`/`rbxlx`, `bytes`, `instances`, `services`, `warnings`); a build error (including a missing project source, a bad output extension or a failed mount) exits `1` with the reason on stderr, and usage errors exit `2`. Parent folders of `--out` are created and the file is written atomically. Example: `r-engine build --rojo default.project.json -o out/game.rbxlx`.
@@ -400,6 +403,7 @@ Play runs accept `--physics on|off`. The default is off. Set `R_ENGINE_PHYSICS=1
 `r-engine run` prints its summary as JSON on stdout (`r-engine record` too, and writes it as `summary.json`), and a one-line `r-engine: run ...` / `r-engine: record ...` status on stderr. Through `--service` the summary is the same. Redirecting stderr into stdout (`2>&1`) mixes the status and diagnostics into the JSON stream; capture the streams separately. For `run`, `--summary-out <file.json>` (alias `--json-out <file.json>`) also writes the same one-line JSON, including the spooled `output` array, atomically after creating parent folders; `record` refuses it (a recording writes `summary.json` inside `--out`), while `run --batch` jobs accept it as ordinary run arguments. The status line is not included in the file.
 
 - `status` (`ok`, `yielded`, `error`), `failure` (how it failed), `harness`, `mode`, `frames`, `fps`, `duration`, and `errors`: the output lines of kind `error`. With `--fast-forward` (run only): `fastForward`: `skippedFrames` (idle frames skipped), `steppedFrames` (schedule frames actually stepped) and `skippedSeconds` (virtual time covered by skips). With `--inspect` / `--inspect-svg` (run only): `inspect`: `{json, svg, guiObjects, parts, overlaps, issues, issuesTruncated}` (`json` and `svg` only when that file was written; the paths absolute). With `--scene-svg` (run only): `sceneSvg`: `{svg, parts, bounds, approximate}` (`bounds` is `[minX, minZ, maxX, maxZ]` or `null` with no parts; `svg` the absolute path). With `--save-out` (run only): `saveOut`: `{out, format, bytes, instances, services, warnings}` (the absolute path, `rbxl` or `rbxlx`, and the export's serialization warnings).
+- `boot` (`run` only): boot diagnostics, always present, taken once before the frames: `{schema, runContext, mode, hasHarness, placeScriptsBooted, playerScripts, scripts}`. See [Boot diagnostics and live progress](#boot-diagnostics-and-live-progress-summaryboot---progress).
 - `qa` (`run` only): structured harness assertions, always present: `{schema, verdict, total, passed, failed, unmeasured, assertions}`. `verdict` is `pass` (at least one assertion, no `fail`, no `unmeasured`), `fail` (any `fail`), `unmeasured` (no `fail` but at least one `unmeasured`) or `none` (no assertions; never pass). It is independent of `status`: a run can be `status: "ok"` with `qa.verdict: "fail"`. The stderr status line adds `; QA: FAIL (n pass, n fail, n unmeasured)` when assertions were recorded.
 - `clientProfile` (a run started with a `--client-profile` or `R_ENGINE_CLIENT_PROFILE` layer, `--device` or `R_ENGINE_DEVICE`): `sources`, `digest` and `profile`, the set fields of the client profile it started with. A recording's `clientProfile.profile.device.kind` is the device it ran on (`desktop` where it says none).
 - `output` (`r-engine run`; a recording's lines are in `events.json`): every line in the order written, `{kind, message, time[, trace][, side][, userId]}` (`userId`: a roster's client's). Kinds: `print`, `info`, `warn`, `error`, and `missing`.
@@ -466,6 +470,40 @@ Example summary fragment:
   }
 }
 ```
+
+## Boot diagnostics and live progress (`summary.boot`, `--progress`)
+
+A `run` summary carries a `boot` block describing what booted before the frames, so an agent does not have to infer it from scattered output warnings:
+
+```json
+"boot": {
+  "schema": 1,
+  "runContext": "loopback",
+  "mode": "play",
+  "hasHarness": false,
+  "placeScriptsBooted": true,
+  "playerScripts": { "wanted": true, "status": "missing", "inserted": [] },
+  "scripts": {
+    "server": { "eligible": 2, "started": 1, "failed": 1 },
+    "client": { "eligible": 2, "started": 2, "failed": 0 }
+  }
+}
+```
+
+- `runContext` (`loopback`, `server` or `client`), `mode`, and `hasHarness` (`false` when no `--harness` was given, as in a place-only loopback boot).
+- `placeScriptsBooted`: `true` when the place's own scripts were booted on each side (a loopback run without a harness, or one with `--boot-scripts`); `false` when a harness replaced the place's boot (plain runs included).
+- `playerScripts`: whether the run asked for Roblox's default player scripts (`wanted`) and where they came from: `notWanted`, `loaded` (read from the Studio install), `missing` (no install found) or `unreadable`; `inserted` lists the default names the server actually put into `StarterPlayerScripts`, in insertion order. No warning is written when `loaded`; for `missing`/`unreadable` the warning is still in `output` and the structured status explains it.
+- `scripts`: per side (`server` and `client` for loopback, aggregated over roster clients; one side otherwise). `eligible` is how many scripts the place's boot found on that side (0 when place scripts were not booted), `started` is how many script starts compiled and launched before the frames, and `failed` is how many script sources failed to compile before the frames (their errors are also in `output` and `errors`). The snapshot is taken once before the frames, so scripts created or started later by game code do not change it.
+
+`r-engine run --progress <file.jsonl>` writes a live JSONL progress stream for one run: the file is created/truncated when the run starts (parent folders are created) and each line is flushed as it happens, so a caller can tail it while the run is going. It is a `run` option (`record` refuses it), `-` is refused (stdout stays reserved for the single JSON summary), and each `--batch`/`--batch-stream` job that wants progress names its own file. Through `--service` relative paths are made absolute as for the other output flags; runs with `--progress` are not prepared ahead.
+
+Every line has `schema: 1`, `event` and `wallSeconds` (host seconds since the run started; the stream is diagnostic and not part of the deterministic summary):
+
+- `start`: `command`, `engineVersion`, `harness`, `mode`, `runContext`, `seconds`, `fps`, `totalFrames` (the summary's frame count: frame 0 plus `--seconds` at `--fps`).
+- `mounted`: the engine and project mounted, before the harness or the place's scripts boot.
+- `boot`: setup finished before the frames; `frame` is the number of frames completed so far (normally `1`, frame 0), `time` is virtual time, and `boot` is the same object as `summary.boot`.
+- `frame`: milestone events while frames step, about 20 evenly spaced points over `totalFrames` (every frame for short runs): `frame` (completed frames), `totalFrames`, `time` (virtual seconds) and `skippedFrames`. A run that ends early with `@done` stops emitting milestones at that frame.
+- `finish`: always the last line. For a finished run: `status`, `frames`, `errors`, `code`, and compact `qa: {verdict, total, passed, failed, unmeasured}` (plus `failure` when the run failed). If the run could not start or errored before a summary: `status: "error"`, `code: 1`, `error`.
 
 ## Geometry diagnostics (`r-engine run --inspect`)
 

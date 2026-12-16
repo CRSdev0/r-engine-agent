@@ -114,6 +114,8 @@ pub struct RecordArgs {
     pub scene_svg: Option<PathBuf>,
     /// `--summary-out <file.json>` / `--json-out <file.json>` (`run` only): also write the run's JSON summary atomically
     pub summary_out: Option<PathBuf>,
+    /// `--progress <file.jsonl>` (`run` only): live JSONL lifecycle events (progress.rs)
+    pub progress: Option<PathBuf>,
     /// `--save-out <file.rbxl|file.rbxlx>` (`run` only): export the place after the run (the project plus what the scripts
     /// added or changed) as a place file (build.rs `save_snapshot`)
     pub save_out: Option<PathBuf>,
@@ -764,6 +766,18 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
             return Err("--summary-out / --json-out is a run option: a recording writes summary.json in --out".into());
         }
     }
+    let progress = value("--progress").map(PathBuf::from);
+    if args.iter().any(|a| a == "--progress") && progress.is_none() {
+        return Err("--progress needs a file path for JSONL progress events".into());
+    }
+    if let Some(path) = &progress {
+        if path.as_os_str().is_empty() || path == std::path::Path::new("-") {
+            return Err("--progress needs a file path for JSONL progress events (stdout carries the run summary)".into());
+        }
+        if record {
+            return Err("--progress is a run option: a recording writes events.json in --out".into());
+        }
+    }
     let save_out = value("--save-out").map(PathBuf::from);
     if args.iter().any(|a| a == "--save-out") && save_out.is_none() {
         return Err("--save-out needs a file path for the place file (.rbxl or .rbxlx)".into());
@@ -844,7 +858,7 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
         .map(|text| text.parse::<usize>().ok().filter(|&n| n > 0).ok_or("--max-output-bytes: not a positive byte count"))
         .transpose()?;
     let timing_check = record && (args.iter().any(|arg| arg == "--timing-check") || crate::env_track::var(crate::env_track::Key::R_ENGINE_TIMING_CHECK).as_deref() == Some("1"));
-    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward, qa_exit, qa_allowed: !record, inspect, inspect_svg, scene_svg, summary_out, save_out })
+    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward, qa_exit, qa_allowed: !record, inspect, inspect_svg, scene_svg, summary_out, progress, save_out })
 }
 
 /// The exit code of a run whose status is `error` (its harness or a frame failed), with its summary printed and
@@ -931,38 +945,79 @@ pub fn execute(args: &RecordArgs, host: &Host, record: bool) -> Result<(Done, Em
 /// kept: a run's as it prints them ([`Done::output`]), a recording's as events.json holds them
 /// ([`Recorder::write`]).
 pub(crate) fn execute_with(args: &RecordArgs, host: &Host, record: bool, spool: bool) -> Result<(Done, Emulator), String> {
-    let (emulator, history) = start(args, host, false)?;
-    if spool {
-        let mut state = emulator.engine.state.borrow_mut();
-        if record {
-            state.output.spool_as(super::event_line, b",\n");
-        } else {
-            state.output.spool();
-        }
-    }
-    let mut done = if record { record_in(&emulator, args, host)? } else { run_in(&emulator, args, host)? };
-    // (the script timeouts the run had, and those host time fired alone: a profile's two passes are compared by them)
-    if let Some(timeout) = emulator.engine.state.borrow().sched.timeout.as_ref().filter(|timeout| timeout.timeouts() > 0) {
-        done.summary["script_timeouts"] = json!(timeout.timeouts());
-        done.summary["host_backstop_timeouts"] = json!(timeout.host_timeouts());
-    }
-    finished(&emulator, &history);
-    // (a profile reads the VM while it still runs)
-    crate::profiler::collect(&emulator.lua);
-    // (a recording with a host, Context.HostCall's, talks to it once: the check's probes would record it again, each talking to
-    // the host as the recording did, so they are skipped, said in the summary's `timing` and the status line)
-    let mut done = if record && args.timing_check && args.clock_probe.is_none() && crate::hostcall::configured() {
-        // (skipped: record_done said so)
-        done
-    } else if record && args.timing_check && args.clock_probe.is_none() {
-        check_timing(args, host, done)
-    } else {
-        done
+    let progress = crate::progress::begin(args.progress.as_deref())?;
+    let run_context = match args.engine.run_context.as_deref() {
+        Some("loopback") => "loopback",
+        Some("server") => "server",
+        _ => "client",
     };
-    if let Some(path) = &args.summary_out {
-        done.write_summary_out(path)?;
+    crate::progress::emit(
+        "start",
+        json!({
+            "command": if record { "record" } else { "run" },
+            "engineVersion": env!("CARGO_PKG_VERSION"),
+            "harness": args.harness,
+            "mode": args.engine.mode.clone().unwrap_or_else(|| "play".into()),
+            "runContext": run_context,
+            "seconds": args.seconds,
+            "fps": args.fps,
+            "totalFrames": args.frame_schedule().len() + 1,
+        }),
+    );
+    let result = (|| -> Result<(Done, Emulator), String> {
+        let (emulator, history) = start(args, host, false)?;
+        crate::progress::emit("mounted", json!({}));
+        if spool {
+            let mut state = emulator.engine.state.borrow_mut();
+            if record {
+                state.output.spool_as(super::event_line, b",\n");
+            } else {
+                state.output.spool();
+            }
+        }
+        let mut done = if record { record_in(&emulator, args, host)? } else { run_in(&emulator, args, host)? };
+        // (the script timeouts the run had, and those host time fired alone: a profile's two passes are compared by them)
+        if let Some(timeout) = emulator.engine.state.borrow().sched.timeout.as_ref().filter(|timeout| timeout.timeouts() > 0) {
+            done.summary["script_timeouts"] = json!(timeout.timeouts());
+            done.summary["host_backstop_timeouts"] = json!(timeout.host_timeouts());
+        }
+        finished(&emulator, &history);
+        // (a profile reads the VM while it still runs)
+        crate::profiler::collect(&emulator.lua);
+        // (a recording with a host, Context.HostCall's, talks to it once: the check's probes would record it again, each talking to
+        // the host as the recording did, so they are skipped, said in the summary's `timing` and the status line)
+        let mut done = if record && args.timing_check && args.clock_probe.is_none() && crate::hostcall::configured() {
+            // (skipped: record_done said so)
+            done
+        } else if record && args.timing_check && args.clock_probe.is_none() {
+            check_timing(args, host, done)
+        } else {
+            done
+        };
+        if let Some(path) = &args.summary_out {
+            done.write_summary_out(path)?;
+        }
+        Ok((done, emulator))
+    })();
+    match &result {
+        Ok((done, _)) => {
+            let mut fields = Map::new();
+            fields.insert("status".into(), done.summary["status"].clone());
+            fields.insert("frames".into(), done.summary["frames"].clone());
+            fields.insert("errors".into(), done.summary["errors"].clone());
+            fields.insert("code".into(), json!(done.code));
+            if let Some(failure) = done.summary.get("failure") {
+                fields.insert("failure".into(), failure.clone());
+            }
+            if let Some(qa) = done.summary.get("qa") {
+                fields.insert("qa".into(), crate::qa::compact(qa));
+            }
+            crate::progress::emit("finish", Json::Object(fields));
+        }
+        Err(error) => crate::progress::emit("finish", json!({ "status": "error", "code": 1, "error": error })),
     }
-    Ok((done, emulator))
+    drop(progress);
+    result
 }
 
 /// What a run ends with: the profile's bundle counts, and the history saved.
@@ -1287,6 +1342,7 @@ pub(crate) fn run_done(emulator: &Emulator, args: &RecordArgs, host: &Host, ran:
         summary["loopback"] = loopback;
     }
     drop(state);
+    summary["boot"] = engine.boot_snapshot.borrow().clone().unwrap_or_else(|| crate::boot::summary(engine, args));
     if args.inspect.is_some() || args.inspect_svg.is_some() {
         summary["inspect"] = crate::inspect::write(engine, args.inspect.as_deref(), args.inspect_svg.as_deref())?;
     }
@@ -2057,6 +2113,13 @@ pub(crate) fn finish_run(lua: &Lua, engine: &Rc<Engine>, args: &RecordArgs, reco
         }
     }
     starting.stop();
+    // (the boot diagnostics snapshot: taken once before the frames, shared by summary.boot and the
+    // `boot` progress event; scripts started later by game code do not change it)
+    let boot = crate::boot::summary(engine, args);
+    *engine.boot_snapshot.borrow_mut() = Some(boot.clone());
+    let boot_frame = steps.stepped.saturating_add(1);
+    let boot_time = engine.state.borrow().sched.now;
+    crate::progress::emit("boot", json!({ "frame": boot_frame, "time": boot_time, "boot": boot }));
     crate::luau_profile::mark_frames();
     step_frames(lua, engine, args, recorder, &checkpoint, &mut steps, false)?;
     if steps.code == 0 {
@@ -2131,6 +2194,8 @@ fn resume_between(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Checkpoint) -> Re
 /// (a run prepared ahead) also where the harness parks between frames: then true.
 fn step_frames(lua: &Lua, engine: &Rc<Engine>, args: &RecordArgs, recorder: Option<&Recorder>, checkpoint: &Checkpoint, steps: &mut Steps, stop_between: bool) -> Result<bool, String> {
     let schedule = args.frame_schedule();
+    let total_frames = schedule.len() + 1;
+    let progress_every = total_frames.div_ceil(20).max(1);
     let mut ended = true;
     // (whether the last frame stepped wrote no property and moved no instance: what the engine's steps catch up on each frame, a
     // part's place in its index or a held assembly, is then where the next frame would leave it)
@@ -2224,6 +2289,13 @@ fn step_frames(lua: &Lua, engine: &Rc<Engine>, args: &RecordArgs, recorder: Opti
             }
         }
         steps.stepped = frame;
+        let completed = frame.saturating_add(1) as usize;
+        if completed % progress_every == 0 || completed == total_frames {
+            crate::progress::emit(
+                "frame",
+                json!({ "frame": completed, "totalFrames": total_frames, "time": at, "skippedFrames": steps.skipped }),
+            );
+        }
     }
     if ended && checkpoint.between.get() {
         if stop_between {

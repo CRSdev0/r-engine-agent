@@ -233,7 +233,7 @@ impl Config {
 /// any, into `folder/out`): the CPU figures, host time a frame and cycles of a run whose asked kinds slow it come from there
 pub fn cpu_pass(args: &[String], command: &str, folder: &std::path::Path) -> Result<(), String> {
     // (the options the pass sets itself, and the outputs it must not overwrite)
-    const VALUED: [&str; 6] = ["--profile-out", "--profile-top", "--profile-phase", "--profile-alloc-step", "--profile-counters", "--profile"];
+    const VALUED: [&str; 7] = ["--profile-out", "--profile-top", "--profile-phase", "--profile-alloc-step", "--profile-counters", "--profile", "--progress"];
     const OUTPUTS: [&str; 3] = ["--out", "--dir", "--dump-scene"];
     let mut child: Vec<String> = vec![command.to_string()];
     let mut index = 0;
