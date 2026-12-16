@@ -649,6 +649,225 @@ pub fn write(engine: &Engine, json_path: Option<&Path>, svg_path: Option<&Path>)
     Ok(Json::Object(summary))
 }
 
+/// A Workspace BasePart's footprint on the XZ ground plane for the top-down plan.
+struct Footprint {
+    path: String,
+    class: String,
+    shape: String,
+    color: [f64; 3],
+    transparency: f64,
+    height: f64,
+    order: usize,
+    hull: Vec<[f64; 2]>,
+}
+
+fn convex_hull(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    points.retain(|point| point[0].is_finite() && point[1].is_finite());
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    points.dedup_by(|a, b| a[0] == b[0] && a[1] == b[1]);
+    if points.len() <= 2 {
+        return points;
+    }
+    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut lower: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    for &point in &points {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], point) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(point);
+    }
+    let mut upper: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    for &point in points.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], point) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(point);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+fn footprints(engine: &Engine) -> Vec<Footprint> {
+    let state = engine.state.borrow();
+    let Some(names) = PartNames::resolve(engine) else { return Vec::new() };
+    let workspace = engine.world().workspace;
+    let mut stack: Vec<InstanceId> = state.dom.children_of(workspace).iter().rev().copied().collect();
+    let mut found = Vec::new();
+    let mut order = 0usize;
+    while let Some(id) = stack.pop() {
+        let Some(instance) = state.dom.get(id) else { continue };
+        for &child in instance.children.iter().rev() {
+            stack.push(child);
+        }
+        if !engine.reflection.class(instance.class).is_a(names.base_part) {
+            continue;
+        }
+        let transform = frame::affine_of(state.dom.raw_get(id, names.cframe));
+        let size = match state.dom.raw_get(id, names.size) {
+            Some(Value::Vector3(size)) => [f64::from(size.x), f64::from(size.y), f64::from(size.z)],
+            _ => [0.0; 3],
+        };
+        if size.iter().any(|value| !value.is_finite() || *value <= 0.0) {
+            continue;
+        }
+        let half = Vec3::new((size[0] * 0.5) as f32, (size[1] * 0.5) as f32, (size[2] * 0.5) as f32);
+        let mut corners = Vec::with_capacity(8);
+        for index in 0..8u32 {
+            let local = Vec3::new(
+                if index & 1 != 0 { half.x } else { -half.x },
+                if index & 2 != 0 { half.y } else { -half.y },
+                if index & 4 != 0 { half.z } else { -half.z },
+            );
+            let world = transform.transform_point3(local);
+            corners.push([f64::from(world.x), f64::from(world.z)]);
+        }
+        let hull = convex_hull(corners);
+        if hull.len() < 3 {
+            continue;
+        }
+        let transparency = names
+            .transparency
+            .and_then(|name| state.dom.raw_get(id, name))
+            .and_then(Value::as_number)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let local_transparency = names
+            .local_transparency_modifier
+            .and_then(|name| state.dom.raw_get(id, name))
+            .and_then(Value::as_number)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let transparency = (1.0 - (1.0 - transparency) * (1.0 - local_transparency)).clamp(0.0, 1.0);
+        let color = names
+            .color
+            .and_then(|name| state.dom.raw_get(id, name))
+            .and_then(Value::as_color3)
+            .map_or([0.639, 0.635, 0.647], |color| [f64::from(color.r), f64::from(color.g), f64::from(color.b)]);
+        let shape = shape_name(world::query::solid(&state, engine, id).shape).to_string();
+        found.push(Footprint {
+            path: state.dom.full_name(&engine.reflection, id),
+            class: engine.reflection.class(instance.class).name.to_string(),
+            shape,
+            color,
+            transparency,
+            height: f64::from(transform.translation.y),
+            order,
+            hull,
+        });
+        order += 1;
+    }
+    // (higher parts occlude lower ones from above; equal heights keep tree order)
+    found.sort_by(|a, b| a.height.total_cmp(&b.height).then_with(|| a.order.cmp(&b.order)));
+    found
+}
+
+/// An approximate geometry-only top-down (+Y) plan of Workspace BaseParts as coloured
+/// XZ footprints, deterministic from the engine's state. Never a Roblox render.
+pub fn scene_svg(engine: &Engine) -> (String, Json) {
+    let parts = footprints(engine);
+    let mut min_x = f64::INFINITY;
+    let mut min_z = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_z = f64::NEG_INFINITY;
+    for part in &parts {
+        for [x, z] in &part.hull {
+            min_x = min_x.min(*x);
+            min_z = min_z.min(*z);
+            max_x = max_x.max(*x);
+            max_z = max_z.max(*z);
+        }
+    }
+    let has_parts = !parts.is_empty() && min_x.is_finite() && min_z.is_finite() && max_x.is_finite() && max_z.is_finite();
+    let (min_x, min_z, max_x, max_z) = if has_parts { (min_x, min_z, max_x, max_z) } else { (0.0, 0.0, 0.0, 0.0) };
+    let (span_x, span_z) = ((max_x - min_x).max(0.0), (max_z - min_z).max(0.0));
+    let scale = 960.0 / span_x.max(span_z).max(20.0);
+    let margin = 32.0;
+    let top_margin = 48.0;
+    let map_w = (span_x * scale).max(1.0);
+    let map_h = (span_z * scale).max(1.0);
+    let width = (map_w + 2.0 * margin).max(360.0);
+    let height = (map_h + top_margin + margin).max(360.0);
+    let left = (width - map_w) * 0.5;
+    let top = top_margin + (height - top_margin - margin - map_h) * 0.5;
+    let map_point = |x: f64, z: f64| -> [f64; 2] { [left + (x - min_x) * scale, top + (z - min_z) * scale] };
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}" viewBox="0 0 {} {}" data-approximate="true" data-view="top-down-xz">"#,
+        fmt_num(width),
+        fmt_num(height),
+        fmt_num(width),
+        fmt_num(height)
+    );
+    out.push_str("<title>r-engine scene approximate top-down XZ plan</title>\n");
+    out.push_str("<desc>APPROXIMATE geometry-only top-down +Y orthographic plan of Workspace BasePart bounding-box footprints on the XZ plane. Coloured polygons with outlines, not a Roblox render; no textures, materials, meshes, terrain, lighting, shadows or exact 3D occlusion. +X is right, +Z is down. For real images use r-engine record and r-object.</desc>\n");
+    let _ = writeln!(out, r##"<rect x="0" y="0" width="{}" height="{}" fill="#f1f4f7"/>"##, fmt_num(width), fmt_num(height));
+    let _ = writeln!(
+        out,
+        r##"<text x="16" y="22" font-family="sans-serif" font-size="14" font-weight="bold" fill="#b00020">APPROXIMATE top-down XZ plan - geometry only, not a Roblox render</text>"##
+    );
+    let _ = writeln!(
+        out,
+        r##"<text x="16" y="39" font-family="sans-serif" font-size="11" fill="#4a5560">+X right, +Z down | x {}..{} z {}..{} | {} parts</text>"##,
+        fmt_num(min_x),
+        fmt_num(max_x),
+        fmt_num(min_z),
+        fmt_num(max_z),
+        parts.len()
+    );
+    if !has_parts {
+        let _ = writeln!(
+            out,
+            r##"<text x="{}" y="{}" font-family="sans-serif" font-size="14" fill="#4a5560" text-anchor="middle">No BaseParts in Workspace</text>"##,
+            fmt_num(width * 0.5),
+            fmt_num(height * 0.5)
+        );
+    }
+    for part in &parts {
+        let points: Vec<String> = part.hull.iter().map(|&[x, z]| {
+            let [px, py] = map_point(x, z);
+            format!("{},{}", fmt_num(px), fmt_num(py))
+        }).collect();
+        let _ = writeln!(
+            out,
+            r##"<g><title>{} ({} {}) y={}</title>"##,
+            xml(&part.path),
+            xml(&part.class),
+            xml(&part.shape),
+            fmt_num(part.height)
+        );
+        let _ = writeln!(
+            out,
+            r##"<polygon points="{}" fill="{}" fill-opacity="{}" stroke="#20242b" stroke-opacity="0.8" stroke-width="1"/>"##,
+            points.join(" "),
+            rgb_hex(part.color),
+            fmt_num((1.0 - part.transparency).clamp(0.0, 1.0))
+        );
+        out.push_str("</g>\n");
+    }
+    out.push_str("</svg>\n");
+    let bounds = has_parts.then_some(json!([min_x, min_z, max_x, max_z]));
+    let summary = json!({
+        "parts": parts.len(),
+        "bounds": bounds,
+        "approximate": true,
+    });
+    (out, summary)
+}
+
+/// Write [`scene_svg`] to `path` atomically, returning the summary fields (`svg`, `parts`,
+/// `bounds`, `approximate`) for the run's summary.
+pub fn write_scene_svg(engine: &Engine, path: &Path) -> Result<Json, String> {
+    let (svg, mut summary) = scene_svg(engine);
+    let out = absolute(path);
+    write_file(&out, svg.as_bytes())?;
+    summary["svg"] = json!(out.to_string_lossy().into_owned());
+    Ok(summary)
+}
+
 fn fmt_num(value: f64) -> String {
     if !value.is_finite() {
         return "0".into();

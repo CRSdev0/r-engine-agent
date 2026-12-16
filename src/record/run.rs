@@ -106,6 +106,10 @@ pub struct RecordArgs {
     pub inspect: Option<PathBuf>,
     /// `--inspect-svg <file.svg>` (`run` only): write the approximate geometry-only debug SVG from the same report
     pub inspect_svg: Option<PathBuf>,
+    /// `--scene-svg <file.svg>` (`run` only): write the approximate top-down XZ plan of Workspace BaseParts
+    pub scene_svg: Option<PathBuf>,
+    /// `--summary-out <file.json>` / `--json-out <file.json>` (`run` only): also write the run's JSON summary atomically
+    pub summary_out: Option<PathBuf>,
     /// `--save-out <file.rbxl|file.rbxlx>` (`run` only): export the place after the run (the project plus what the scripts
     /// added or changed) as a place file (build.rs `save_snapshot`)
     pub save_out: Option<PathBuf>,
@@ -706,24 +710,46 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
     if fast_forward && record {
         return Err("--fast-forward is a run option: a recording samples every frame".into());
     }
-    if fast_forward && args.iter().any(|a| a == "--profile" || a.starts_with("--profile=")) {
+    if fast_forward && args.iter().any(|a| a == "--profile" || a.starts_with("--profile=") || a == "--profile-luau") {
         return Err("--fast-forward cannot be combined with --profile: profiled frames are stepped one by one".into());
     }
     let inspect = value("--inspect").map(PathBuf::from);
     let inspect_svg = value("--inspect-svg").map(PathBuf::from);
+    let scene_svg = value("--scene-svg").map(PathBuf::from);
     if args.iter().any(|a| a == "--inspect") && inspect.is_none() {
         return Err("--inspect needs a file path for the JSON report".into());
     }
     if args.iter().any(|a| a == "--inspect-svg") && inspect_svg.is_none() {
         return Err("--inspect-svg needs a file path for the SVG preview".into());
     }
-    for (flag, path) in [("--inspect", &inspect), ("--inspect-svg", &inspect_svg)] {
+    if args.iter().any(|a| a == "--scene-svg") && scene_svg.is_none() {
+        return Err("--scene-svg needs a file path for the top-down SVG plan".into());
+    }
+    for (flag, path) in [("--inspect", &inspect), ("--inspect-svg", &inspect_svg), ("--scene-svg", &scene_svg)] {
         let Some(path) = path else { continue };
         if path.as_os_str().is_empty() || path == std::path::Path::new("-") {
             return Err(format!("{flag} needs a file path (the run's summary is printed on stdout as JSON)"));
         }
         if record {
             return Err(format!("{flag} is a run option: a recording writes scene.rbxm and playback.json, not a diagnostic report"));
+        }
+    }
+    let summary_flags: Vec<&str> = ["--summary-out", "--json-out"].into_iter().filter(|flag| args.iter().any(|arg| arg == flag)).collect();
+    if summary_flags.len() > 1 {
+        return Err("--summary-out and --json-out are aliases: pass one".into());
+    }
+    let summary_out = value("--summary-out").or_else(|| value("--json-out")).map(PathBuf::from);
+    if let Some(flag) = summary_flags.first()
+        && summary_out.is_none()
+    {
+        return Err(format!("{flag} needs a file path for the JSON summary"));
+    }
+    if let Some(path) = &summary_out {
+        if path.as_os_str().is_empty() || path == std::path::Path::new("-") {
+            return Err(format!("{} needs a file path (the run's summary is also printed on stdout as JSON)", summary_flags[0]));
+        }
+        if record {
+            return Err("--summary-out / --json-out is a run option: a recording writes summary.json in --out".into());
         }
     }
     let save_out = value("--save-out").map(PathBuf::from);
@@ -806,7 +832,7 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
         .map(|text| text.parse::<usize>().ok().filter(|&n| n > 0).ok_or("--max-output-bytes: not a positive byte count"))
         .transpose()?;
     let timing_check = record && (args.iter().any(|arg| arg == "--timing-check") || crate::env_track::var(crate::env_track::Key::R_ENGINE_TIMING_CHECK).as_deref() == Some("1"));
-    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward, inspect, inspect_svg, save_out })
+    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward, inspect, inspect_svg, scene_svg, summary_out, save_out })
 }
 
 /// The exit code of a run whose status is `error` (its harness or a frame failed), with its summary printed and
@@ -834,24 +860,46 @@ pub struct Done {
 }
 
 impl Done {
-    /// Writes the summary as one line of JSON, as `println!` of `serde_json::to_string` does, with
-    /// the lines of a spooled `output` in its array: the same bytes as the summary holding them.
-    pub fn print(self, out: &mut impl std::io::Write) -> std::io::Result<()> {
-        use std::io::Write;
+    /// Writes the summary as one line of JSON, as `println!` of `serde_json::to_string` does,
+    /// with the lines of a spooled `output` in its array: the same bytes as the summary holding
+    /// them. May be called again after a spooled write (it rewinds the spool file).
+    fn write_summary(&mut self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        use std::io::{Seek, Write};
         let text = serde_json::to_string(&self.summary).unwrap_or_default();
         let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
         // (keys and strings are escaped: `"output":[]` is the key and its empty array)
-        match (self.output, text.find("\"output\":[]")) {
-            (Some(mut lines), Some(at)) => {
+        match (&mut self.output, text.find("\"output\":[]")) {
+            (Some(lines), Some(at)) => {
+                lines.seek(std::io::SeekFrom::Start(0))?;
                 let inside = at + "\"output\":[".len();
                 out.write_all(text[..inside].as_bytes())?;
-                std::io::copy(&mut lines, &mut out)?;
+                std::io::copy(lines, &mut out)?;
                 out.write_all(text[inside..].as_bytes())?;
             }
             _ => out.write_all(text.as_bytes())?,
         }
         out.write_all(b"\n")?;
         out.flush()
+    }
+
+    /// Writes the summary as one line of JSON to stdout, as before.
+    pub fn print(mut self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        self.write_summary(out)
+    }
+
+    /// Writes the same one-line summary (including a spooled `output` array) atomically to `path`,
+    /// creating parent folders.
+    pub fn write_summary_out(&mut self, path: &Path) -> Result<(), String> {
+        let out = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(parent) = out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+        }
+        crate::files::write_atomic_with(&out, |file| {
+            let mut buffered = std::io::BufWriter::with_capacity(1 << 16, file);
+            self.write_summary(&mut buffered)?;
+            std::io::Write::flush(&mut buffered)
+        })
+        .map_err(|error| format!("{}: {error}", out.display()))
     }
 }
 
@@ -891,7 +939,7 @@ pub(crate) fn execute_with(args: &RecordArgs, host: &Host, record: bool, spool: 
     crate::profiler::collect(&emulator.lua);
     // (a recording with a host, Context.HostCall's, talks to it once: the check's probes would record it again, each talking to
     // the host as the recording did, so they are skipped, said in the summary's `timing` and the status line)
-    let done = if record && args.timing_check && args.clock_probe.is_none() && crate::hostcall::configured() {
+    let mut done = if record && args.timing_check && args.clock_probe.is_none() && crate::hostcall::configured() {
         // (skipped: record_done said so)
         done
     } else if record && args.timing_check && args.clock_probe.is_none() {
@@ -899,6 +947,9 @@ pub(crate) fn execute_with(args: &RecordArgs, host: &Host, record: bool, spool: 
     } else {
         done
     };
+    if let Some(path) = &args.summary_out {
+        done.write_summary_out(path)?;
+    }
     Ok((done, emulator))
 }
 
@@ -1220,6 +1271,9 @@ pub(crate) fn run_done(emulator: &Emulator, args: &RecordArgs, host: &Host, ran:
     drop(state);
     if args.inspect.is_some() || args.inspect_svg.is_some() {
         summary["inspect"] = crate::inspect::write(engine, args.inspect.as_deref(), args.inspect_svg.as_deref())?;
+    }
+    if let Some(path) = &args.scene_svg {
+        summary["sceneSvg"] = crate::inspect::write_scene_svg(engine, path)?;
     }
     if let Some(out) = &args.save_out {
         // (the engine's own starting tree: its services, Camera, local player; the snapshot keeps what the mount and the

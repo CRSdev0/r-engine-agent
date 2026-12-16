@@ -957,6 +957,15 @@ fn profile_options_keep_the_old_forms() {
     assert_eq!((config.out, config.top), (std::path::PathBuf::from("dir"), 7));
     assert_eq!(profiler::profile_arguments(&args(&["--profile", "work", "--x"]), 0), 2);
     assert_eq!(profiler::profile_arguments(&args(&["--profile", "--x"]), 0), 1);
+    // `--profile-luau` is a flag alias for `--profile work` (and refuses to be combined with --profile)
+    let luau = Config::from_args(&args(&["--harness", "x.luau", "--profile-luau", "--profile-out", "dir"]), none).unwrap().unwrap();
+    assert_eq!(luau.kinds, Kinds::WORK);
+    assert_eq!(luau.out, std::path::PathBuf::from("dir"));
+    assert_eq!(profiler::profile_value(&args(&["--profile-luau"])).as_deref(), Some("work"));
+    assert!(profiler::requested(&args(&["--profile-luau"])));
+    assert!(!profiler::phases_requested(&args(&["--profile-luau"])));
+    let error = Config::from_args(&args(&["--profile-luau", "--profile", "work"]), none).unwrap_err();
+    assert!(error.contains("alias of --profile work"), "{error}");
 }
 
 /// A word after `--profile` that names no kind the suite knows is refused with the kinds listed, so the command stops

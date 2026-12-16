@@ -115,6 +115,7 @@ fn without(args: &[String], skip: &[&str]) -> Vec<String> {
     while index < args.len() {
         match args[index].as_str() {
             "--profile" => index += crate::profiler::profile_arguments(&args, index),
+            "--profile-luau" => index += 1,
             "--profile-out" | "--profile-top" | "--profile-phase" | "--profile-alloc-step" | "--profile-counters" => index += 2,
             option if skip.contains(&option) => index += 2,
             _ => {

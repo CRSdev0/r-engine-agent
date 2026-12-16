@@ -19,6 +19,7 @@ pub mod animation;
 pub mod boot_pack;
 pub mod boundary;
 pub mod build;
+pub mod capabilities;
 pub mod census;
 pub mod client_profile;
 pub mod content_id;

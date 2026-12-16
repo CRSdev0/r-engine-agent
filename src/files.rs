@@ -873,15 +873,31 @@ impl Noted {
 /// the process and a count, so a service's workers writing the same cache file at once never share
 /// one), then renamed over it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    write_atomic_with(path, |file| file.write_all(bytes))
+}
+
+/// [`write_atomic`] streaming the file from `write` into the temporary file (so a summary with
+/// a large spooled `output` array is never held in memory whole).
+pub fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::Write as _;
+
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let count = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".{}-{count}.tmp", std::process::id()));
     let temporary = std::path::PathBuf::from(name);
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
+    let result = (|| {
+        let mut file = std::fs::File::create(&temporary)?;
+        write(&mut file)?;
+        file.flush()?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
-    })
+    }
+    result
 }
 
 #[cfg(test)]

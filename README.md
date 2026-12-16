@@ -7,9 +7,14 @@
 > engine and adds agent-oriented tooling on top. The modifications were made with AI coding-agent assistance.
 >
 > **Changes in this modified version:**
-> - `r-engine run --inspect <out.json> [--inspect-svg <out.svg>]`: deterministic geometric diagnostic report
->   (GUI draw order, rectangles, clips, overlaps, issues, text fit, Workspace part projections through the
->   CurrentCamera) plus an explicitly approximate geometry-only SVG debug preview.
+> - `r-engine run --inspect <out.json> [--inspect-svg <out.svg>] [--scene-svg <out.svg>]`:
+>   deterministic geometric diagnostic report (GUI draw order, rectangles, clips, overlaps, issues,
+>   text fit, Workspace part projections through the CurrentCamera) plus explicitly approximate
+>   geometry-only SVG previews (camera view and top-down +Y XZ plan).
+> - `r-engine capabilities`: versioned machine-readable JSON manifest of commands, run limits, physics
+>   defaults, inspection outputs, profiling entry points and the CPU-only render policy.
+> - `r-engine run --summary-out <summary.json>` (alias `--json-out`): writes the same JSON summary as
+>   stdout atomically to a file (including the spooled `output` array).
 > - `r-engine run --fast-forward`: skips idle frames of server play runs without physics, with the same
 >   clocks and Output as stepping every frame.
 > - `r-engine build --rojo <file.project.json> | --roots ... -o <out.rbxl|out.rbxlx>`: exports the mounted
@@ -17,7 +22,7 @@
 > - `r-engine run|record --run-context loopback --boot-scripts`: boots the place's own scripts on each side
 >   before the harness starts.
 > - `r-engine profile report <dir> --json [--top N] [--out <file|->]`: compact deterministic JSON profile
->   summary for agents.
+>   summary for agents; `--profile-luau` is an alias for `--profile work`.
 > - `r-engine run --save-out <out.rbxl|out.rbxlx>`: saves the place after the run (project plus script-created or
 >   changed instances), without the engine's starting scaffolding or harness fixture.
 > - Harness UI input (`Context.Click`, `Context.Type`, `Context.Key`) with TextBox focus methods
@@ -148,7 +153,16 @@ Or pass a Rojo project file to `--rojo` to mount the place it describes, a `Data
 r-engine run --harness Probe.luau --rojo default.project.json
 ```
 
-`r-engine run` emits structured JSON containing the run status and every output line stamped with its virtual time:
+`r-engine run` emits structured JSON containing the run status and every output line stamped with its virtual time. Its stdout is one JSON line; the human status line and diagnostics go to stderr. Use `--summary-out <file.json>` (or `--json-out <file.json>`) to also write the exact summary atomically to a file.
+
+### Agent quick reference
+
+- **Discover the build:** `r-engine capabilities` prints versioned JSON with the CPU-only render policy, timeout defaults, physics default, inspection outputs, profile kinds and commands.
+- **Parameters without temporary harness files:** `--context '{"Scenario":"demo","Level":3}'` or `--context params.json` exposes the fields as `Context.Scenario`, `Context.Level`, alongside `Context.Seconds` and `Context.Fps`.
+- **Timeouts:** defaults are 10 s of deterministic work clock (with a 60 s run-thread CPU backstop) per non-yielding resumption and 3 timeouts before abort; `--script-timeout 0`, `--max-script-timeouts 0` and `--max-wall-seconds 0` disable each limit. See [Limits and process guards](docs/cli.md#limits-and-process-guards).
+- **Inspection without writing a harness:** a loopback run without `--harness` boots the place's own scripts; use `--inspect out.json`, `--inspect-svg view.svg` (camera/GUI geometry) and/or `--scene-svg plan.svg` (approximate top-down XZ part footprints). All are CPU-only geometry, not renders. Real images remain `r-engine record` + `r-object render`/`video`.
+- **Humanoid movement:** `Humanoid:MoveTo` and character locomotion are simulated with `--physics on` (or `R_ENGINE_PHYSICS=1`); physics is off by default and without it the walk reports itself as unemulated.
+- **Luau cost:** `--profile work` (alias `--profile-luau`) records per-function/line instructions and priced work; `r-engine profile report <dir> --json` prints a compact report. `os.clock` stays the deterministic game clock; host CPU/wall measurements come from `--profile cpu`/`--profile time`.
 
 <img src="docs/media/r-engine-run.webp" width="100%" alt="A Luau harness that creates a Part, tweens it, raycasts at it and changes an attribute, and the JSON r-engine run prints for it">
 

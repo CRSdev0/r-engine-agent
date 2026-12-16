@@ -213,6 +213,58 @@ fn context_click_type_and_key_drive_gui_buttons_and_text_boxes() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn summary_out_and_json_out_write_the_run_summary_file() {
+    let dir = scratch("summary-out");
+    let out = dir.join("nested").join("summary.json");
+    let harness = "return function() print('hello summary') print('@done') end";
+    let (summary, lines, run_dir) = run_harness("summary-out-run", harness, &["--summary-out", &out.to_string_lossy()]);
+    assert_eq!(lines, vec!["hello summary", "@done"], "{lines:?}");
+    let written: Json = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(written, summary);
+    assert_eq!(written["status"], "ok");
+    assert_eq!(written["output"].as_array().unwrap().len(), 2);
+    // `--json-out` is an alias, and parent folders are created atomically.
+    let alias = dir.join("other").join("alias.json");
+    let (summary, _, alias_dir) = run_harness("summary-json-out-run", harness, &["--json-out", &alias.to_string_lossy()]);
+    let written: Json = serde_json::from_slice(&std::fs::read(&alias).unwrap()).unwrap();
+    assert_eq!(written, summary);
+    let _ = std::fs::remove_dir_all(dir);
+    for path in [run_dir, alias_dir] {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+#[test]
+fn summary_out_flags_are_run_only_and_refuse_duplicates() {
+    let words = |list: &[&str]| list.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+    let base = ["--harness", "Harness.luau", "--roots", "empty", "--seconds", "0.1"];
+    let mut ok = words(&base);
+    ok.extend(["--summary-out", "out.json"].iter().map(|word| word.to_string()));
+    let args = run::parse(&ok, false).unwrap();
+    assert_eq!(args.summary_out.as_deref(), Some(std::path::Path::new("out.json")));
+    let mut alias = words(&base);
+    alias.extend(["--json-out", "out.json"].iter().map(|word| word.to_string()));
+    let args = run::parse(&alias, false).unwrap();
+    assert_eq!(args.summary_out.as_deref(), Some(std::path::Path::new("out.json")));
+    let mut missing = words(&base);
+    missing.push("--summary-out".into());
+    let error = run::parse(&missing, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
+    let mut dash = words(&base);
+    dash.extend(["--summary-out", "-"].iter().map(|word| word.to_string()));
+    let error = run::parse(&dash, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
+    let mut both = words(&base);
+    both.extend(["--summary-out", "a.json", "--json-out", "b.json"].iter().map(|word| word.to_string()));
+    let error = run::parse(&both, false).unwrap_err();
+    assert!(error.contains("aliases"), "{error}");
+    let mut record = words(&base);
+    record.extend(["--summary-out", "out.json"].iter().map(|word| word.to_string()));
+    let error = run::parse(&record, true).unwrap_err();
+    assert!(error.contains("run option"), "{error}");
+}
+
 /// A one-triangle GLB with POSITION (0,0,0), (2,0,0), (0,4,1), node translation [10,0,0] and scale [2,1,1].
 fn triangle_glb() -> Vec<u8> {
     let json = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"translation":[10,0,0],"scale":[2,1,1]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,4,1]}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],"buffers":[{"byteLength":36}]}"#;

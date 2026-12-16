@@ -423,6 +423,77 @@ fn inspect_reports_are_deterministic() {
 }
 
 #[test]
+fn scene_svg_writes_an_approximate_top_down_xz_plan() {
+    let dir = scratch("scene-svg");
+    let plan = dir.join("nested").join("plan.svg");
+    let harness = r#"
+return function()
+	local floor = Instance.new("Part")
+	floor.Name = "Floor"
+	floor.Anchored = true
+	floor.Size = Vector3.new(10, 1, 6)
+	floor.Position = Vector3.new(0, 0, 0)
+	floor.Color = Color3.new(0, 0, 1)
+	floor.Parent = workspace
+	local rotated = Instance.new("Part")
+	rotated.Name = "Rotated"
+	rotated.Anchored = true
+	rotated.Size = Vector3.new(4, 2, 2)
+	rotated.CFrame = CFrame.new(2, 5, 1) * CFrame.Angles(0, math.rad(45), 0)
+	rotated.Color = Color3.new(1, 0, 0)
+	rotated.Parent = workspace
+	print("@done")
+end
+"#;
+    let (summary, run_dir) = run_harness("scene-svg-plan", harness, &["--scene-svg", &plan.to_string_lossy()]);
+    let svg = std::fs::read_to_string(&plan).unwrap();
+    assert!(svg.starts_with("<svg "), "{svg}");
+    assert!(svg.contains(r#"data-approximate="true""#), "{svg}");
+    assert!(svg.contains(r#"data-view="top-down-xz""#), "{svg}");
+    assert!(svg.contains("APPROXIMATE top-down XZ plan"), "{svg}");
+    assert!(svg.contains("not a Roblox render"), "{svg}");
+    assert!(svg.contains("+X right, +Z down"), "{svg}");
+    assert!(svg.contains("<polygon"), "{svg}");
+    assert!(svg.contains("Workspace.Floor (Part Block)"), "{svg}");
+    assert!(svg.contains("Workspace.Rotated (Part Block)"), "{svg}");
+    assert!(svg.contains(r##"fill="#0000ff""##), "{svg}");
+    assert!(svg.contains(r##"fill="#ff0000""##), "{svg}");
+    assert!(svg.trim_end().ends_with("</svg>"));
+    let scene = &summary["sceneSvg"];
+    assert_eq!(scene["svg"].as_str().unwrap(), plan.to_string_lossy().as_ref());
+    assert_eq!(scene["parts"], 2);
+    assert_eq!(scene["approximate"], true);
+    let bounds = scene["bounds"].as_array().unwrap();
+    assert_eq!(bounds.len(), 4);
+    assert!(bounds.iter().all(|value| value.as_f64().is_some_and(f64::is_finite)));
+    assert!(bounds[0].as_f64().unwrap() <= -5.0 && bounds[2].as_f64().unwrap() >= 5.0);
+
+    // Two identical runs write byte-identical plans.
+    let second = dir.join("second.svg");
+    let (_, second_dir) = run_harness("scene-svg-plan", harness, &["--scene-svg", &second.to_string_lossy()]);
+    assert_eq!(std::fs::read(&plan).unwrap(), std::fs::read(&second).unwrap());
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(run_dir);
+    let _ = std::fs::remove_dir_all(second_dir);
+}
+
+#[test]
+fn scene_svg_without_parts_is_a_valid_empty_plan() {
+    let dir = scratch("scene-svg-empty");
+    let plan = dir.join("empty.svg");
+    let harness = "return function() print(\"@done\") end";
+    let (summary, run_dir) = run_harness("scene-svg-empty", harness, &["--scene-svg", &plan.to_string_lossy()]);
+    let svg = std::fs::read_to_string(&plan).unwrap();
+    assert!(svg.starts_with("<svg "), "{svg}");
+    assert!(svg.contains("No BaseParts in Workspace"), "{svg}");
+    assert!(svg.contains(r#"data-view="top-down-xz""#), "{svg}");
+    assert_eq!(summary["sceneSvg"]["parts"], 0);
+    assert_eq!(summary["sceneSvg"]["bounds"], Json::Null);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(run_dir);
+}
+
+#[test]
 fn inspect_flags_are_run_only_and_need_paths() {
     let words = |list: &[&str]| list.iter().map(|word| word.to_string()).collect::<Vec<_>>();
     let base = ["--harness", "Harness.luau", "--roots", "empty", "--seconds", "0.1"];
@@ -442,17 +513,31 @@ fn inspect_flags_are_run_only_and_need_paths() {
     missing_svg.push("--inspect-svg".into());
     let error = run::parse(&missing_svg, false).unwrap_err();
     assert!(error.contains("needs a file path"), "{error}");
+    let mut missing_scene = words(&base);
+    missing_scene.push("--scene-svg".into());
+    let error = run::parse(&missing_scene, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
+    let mut record_scene = words(&base);
+    record_scene.extend(["--scene-svg", "plan.svg"].iter().map(|word| word.to_string()));
+    let error = run::parse(&record_scene, true).unwrap_err();
+    assert!(error.contains("run option"), "{error}");
     let mut stdout = words(&base);
     stdout.extend(["--inspect", "-"].iter().map(|word| word.to_string()));
     let error = run::parse(&stdout, false).unwrap_err();
     assert!(error.contains("needs a file path"), "{error}");
-    // Valid run parse keeps both paths and defaults them to None otherwise
+    let mut scene_stdout = words(&base);
+    scene_stdout.extend(["--scene-svg", "-"].iter().map(|word| word.to_string()));
+    let error = run::parse(&scene_stdout, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
+    // Valid run parse keeps the paths and defaults them to None otherwise
     let mut ok = words(&base);
-    ok.extend(["--inspect", "out.json", "--inspect-svg", "out.svg"].iter().map(|word| word.to_string()));
+    ok.extend(["--inspect", "out.json", "--inspect-svg", "out.svg", "--scene-svg", "plan.svg"].iter().map(|word| word.to_string()));
     let args: RecordArgs = run::parse(&ok, false).unwrap();
     assert_eq!(args.inspect.as_deref(), Some(Path::new("out.json")));
     assert_eq!(args.inspect_svg.as_deref(), Some(Path::new("out.svg")));
+    assert_eq!(args.scene_svg.as_deref(), Some(Path::new("plan.svg")));
     let args = run::parse(&words(&base), false).unwrap();
     assert_eq!(args.inspect, None);
     assert_eq!(args.inspect_svg, None);
+    assert_eq!(args.scene_svg, None);
 }

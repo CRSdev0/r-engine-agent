@@ -190,6 +190,11 @@ impl Config {
     /// <bytes>] [--profile-counters <a,b>]`; `default_out` is the directory when `--profile-out` is not given.
     pub fn from_args(args: &[String], default_out: impl FnOnce() -> PathBuf) -> Result<Option<Config>, String> {
         let value = |key: &str| args.iter().position(|arg| arg == key).and_then(|index| args.get(index + 1)).cloned();
+        let has_profile = args.iter().any(|arg| arg == "--profile");
+        let has_luau_alias = args.iter().any(|arg| arg == "--profile-luau");
+        if has_profile && has_luau_alias {
+            return Err("--profile-luau is an alias of --profile work: pass only one profile flag".into());
+        }
         let Some(text) = profile_value(args) else {
             return Self::from_env(default_out);
         };
@@ -238,6 +243,10 @@ pub fn cpu_pass(args: &[String], command: &str, folder: &std::path::Path) -> Res
             index += profile_arguments(args, index);
             continue;
         }
+        if arg == "--profile-luau" {
+            index += 1;
+            continue;
+        }
         if VALUED.contains(&arg.as_str()) {
             index += 2;
             continue;
@@ -281,8 +290,10 @@ pub fn cpu_pass(args: &[String], command: &str, folder: &std::path::Path) -> Res
 /// before). Every such word is the value, so [`Kinds::parse`] refuses one that names no kind it knows: it used to be
 /// taken for `--profile` alone, and a misspelt kind ran the command without a profile and exited 0.
 pub fn profile_value(args: &[String]) -> Option<String> {
-    let index = args.iter().position(|arg| arg == "--profile")?;
-    args.get(index + 1).filter(|next| !next.starts_with("--")).cloned()
+    if let Some(index) = args.iter().position(|arg| arg == "--profile") {
+        return args.get(index + 1).filter(|next| !next.starts_with("--")).cloned();
+    }
+    args.iter().any(|arg| arg == "--profile-luau").then(|| "work".into())
 }
 
 /// How many arguments `--profile` at `index` takes (1, or 2 with a value): for parsers that skip it

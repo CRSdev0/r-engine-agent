@@ -22,3 +22,6 @@ mod harness_privacy;
 
 #[path = "cli/reflection_database.rs"]
 mod reflection_database;
+
+#[path = "cli/agent_tools.rs"]
+mod agent_tools;
