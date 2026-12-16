@@ -44,7 +44,7 @@ pub fn report() -> Json {
             ]
         },
         "commands": {
-            "run": "Run a place/harness without recording; prints one JSON summary on stdout and status/diagnostics on stderr.",
+            "run": "Run a place/harness without recording; prints one JSON summary on stdout with a QA verdict block (summary.qa) and status/diagnostics on stderr.",
             "record": "Run a harness and write a deterministic scene.rbxm + playback.json recording for r-object.",
             "build": "Mount a project and export a .rbxl or .rbxlx place file without running scripts.",
             "lune": "Run standalone Lune scripts with the bundled Luau VM.",
@@ -54,12 +54,38 @@ pub fn report() -> Json {
         },
         "run": {
             "summary": {
-                "stdout": "one line of JSON (status, frames, output array, errors, and optional inspect/sceneSvg/saveOut fields)",
+                "stdout": "one line of JSON (status, frames, output array, errors, qa, and optional inspect/sceneSvg/saveOut fields)",
                 "stderr": "status line, profiler summaries and diagnostics; capture stdout and stderr separately",
                 "fileFlags": [
                     "--summary-out <file.json>",
                     "--json-out <file.json>"
                 ]
+            },
+            "qa": {
+                "schema": 1,
+                "assertionStatuses": ["pass", "fail", "unmeasured"],
+                "verdicts": ["pass", "fail", "unmeasured", "none"],
+                "verdictRule": "pass requires at least one assertion with no fail and no unmeasured; fail wins over unmeasured; no assertions is none, never pass",
+                "contextMethods": [
+                    "Context.Pass(id, details?)",
+                    "Context.Fail(id, details?)",
+                    "Context.Unmeasured(id, details?)",
+                    "Context.Assert(id, condition, details?)"
+                ],
+                "detailsFields": ["expected", "observed", "evidence", "step", "reason"],
+                "limits": {
+                    "maxDepth": 32,
+                    "maxValuesPerAssertion": 4096,
+                    "maxStringBytes": 65536,
+                    "maxAssertionsPerEngine": 10000
+                },
+                "exitFlag": {
+                    "flag": "--qa-exit",
+                    "code": 3,
+                    "rule": "run only: exit 3 when the engine ended without error but qa.verdict != pass; engine errors and guard codes keep precedence"
+                },
+                "batch": "run --batch and run --batch-stream results also carry a compact top-level qa block {verdict,total,passed,failed,unmeasured}",
+                "refusedIn": ["record", "harness Prepare"]
             },
             "harness": {
                 "plainRuns": "--harness <file.luau> is required for plain client/server runs",
@@ -163,6 +189,9 @@ mod tests {
         assert_eq!(report["run"]["limits"]["maxScriptTimeouts"]["never"], 0);
         assert_eq!(report["run"]["limits"]["maxWallSeconds"]["off"], 0);
         assert_eq!(report["run"]["physics"]["default"], "off");
+        assert_eq!(report["run"]["qa"]["schema"], 1);
+        assert_eq!(report["run"]["qa"]["exitFlag"]["code"], 3);
+        assert_eq!(report["run"]["qa"]["verdicts"], serde_json::json!(["pass", "fail", "unmeasured", "none"]));
         assert_eq!(report["run"]["profiles"]["luauAlias"], "--profile-luau is an alias for --profile work");
         assert!(report["run"]["profiles"]["kinds"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "work")));
         let diagnostics = report["renderPolicy"]["diagnostics"].as_array().unwrap();

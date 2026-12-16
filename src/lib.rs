@@ -49,6 +49,7 @@ pub mod lune_json;
 pub mod microprofile;
 pub mod mount;
 pub mod output;
+pub mod qa;
 pub mod path2d;
 pub mod player_scripts;
 pub mod profile;
@@ -997,6 +998,8 @@ pub struct State {
     pub signals: signal::Signals,
     pub sched: scheduler::Scheduler,
     pub output: output::Output,
+    /// Structured QA assertions recorded by the harness (`Context.Pass/Fail/Unmeasured/Assert`)
+    pub qa: qa::Qa,
     pub log_history: std::collections::VecDeque<LogEntry>,
     pub project: project::ProjectState,
     /// Engine-wide instance signals by (instance, event) are in the dom; these are services'
@@ -1484,6 +1487,7 @@ impl Engine {
                 signals: Default::default(),
                 sched,
                 output,
+                qa: Default::default(),
                 log_history: Default::default(),
                 project: Default::default(),
                 collection: Default::default(),

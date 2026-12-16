@@ -28,7 +28,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use serde_json::value::RawValue;
+use serde_json::{Value as Json, value::RawValue};
 use sha2::{Digest, Sha256};
 
 use crate::launch::Host;
@@ -69,6 +69,8 @@ struct Line<'a> {
     env_reads: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dependencies: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qa: Option<Json>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -116,7 +118,7 @@ fn line(fields: &Line, summary: Option<&str>) -> String {
 /// The line of a job that failed before or without a run
 fn failed(id: Option<&str>, code: i32, started: Instant, error: String) -> String {
     let wall = started.elapsed().as_secs_f64();
-    line(&Line { id, code, wall_seconds: wall, wall_ms: wall * 1000.0, cpu_ms: None, trace_sha256: None, env_reads_complete: false, env_reads: Vec::new(), dependencies: None, error: Some(error) }, None)
+    line(&Line { id, code, wall_seconds: wall, wall_ms: wall * 1000.0, cpu_ms: None, trace_sha256: None, env_reads_complete: false, env_reads: Vec::new(), dependencies: None, qa: None, error: Some(error) }, None)
 }
 
 struct Queue {
@@ -349,10 +351,11 @@ fn run_job(mut job: Job, host: &Host) -> (String, bool) {
         let message = panic.downcast_ref::<&str>().map(|text| text.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a panic".into());
         Err(format!("the job panicked (a bug): {message}"))
     });
-    let mut fields = Line { id: Some(&job.id), code: 1, wall_seconds: wall, wall_ms: wall * 1000.0, cpu_ms, trace_sha256: None, env_reads_complete: reads.complete, env_reads: reads.names, dependencies: None, error: None };
+    let mut fields = Line { id: Some(&job.id), code: 1, wall_seconds: wall, wall_ms: wall * 1000.0, cpu_ms, trace_sha256: None, env_reads_complete: reads.complete, env_reads: reads.names, dependencies: None, qa: None, error: None };
     let text = match outcome {
         Ok((done, dependencies)) => {
             eprintln!("{}", done.line);
+            fields.qa = done.summary.get("qa").map(crate::qa::compact);
             match serde_json::to_string(&done.summary) {
                 Ok(summary) => {
                     fields.code = done.code;
@@ -387,6 +390,7 @@ fn run_as_batch(job: &Job) -> String {
         #[serde(rename = "wallSeconds")]
         wall_seconds: Option<f64>,
         summary: Option<Box<RawValue>>,
+        qa: Option<Json>,
         error: Option<String>,
         dependencies: Option<Vec<String>>,
     }
@@ -436,6 +440,7 @@ fn run_as_batch(job: &Job) -> String {
                 env_reads_complete: false,
                 env_reads: Vec::new(),
                 dependencies: result.dependencies,
+                qa: result.qa,
                 error: result.error,
             };
             line(&fields, summary)

@@ -102,6 +102,10 @@ pub struct RecordArgs {
     /// `--fast-forward` (`run` only, server play run with physics off): skip frames that would do nothing, as Context.Advance
     /// does, without needing a harness wait (scheduler.rs `skip_idle_fast_forward`)
     pub fast_forward: bool,
+    /// `--qa-exit` (`run` only): exit code 3 when the engine finished without error but the QA verdict is not `pass`
+    pub qa_exit: bool,
+    /// QA assertions (`Context.Pass/Fail/Unmeasured/Assert`) are accepted in `run`; `record` refuses them
+    pub qa_allowed: bool,
     /// `--inspect <file.json>` (`run` only): write the geometric diagnostic report at the end of the run (inspect.rs)
     pub inspect: Option<PathBuf>,
     /// `--inspect-svg <file.svg>` (`run` only): write the approximate geometry-only debug SVG from the same report
@@ -539,12 +543,16 @@ pub fn batch_cli(args: &[String], host: &Host) -> i32 {
                     let entry = match outcome {
                         Ok((done, deps)) => {
                             eprintln!("{}", done.line);
+                            let qa = done.summary.get("qa").map(crate::qa::compact);
                             let mut obj = json!({
                                 "id": job.id,
                                 "code": done.code,
                                 "wallSeconds": wall,
                                 "summary": done.summary,
                             });
+                            if let Some(qa) = qa {
+                                obj["qa"] = qa;
+                            }
                             if let Some(deps) = deps {
                                 obj["dependencies"] = json!(deps);
                             }
@@ -710,6 +718,10 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
     if fast_forward && record {
         return Err("--fast-forward is a run option: a recording samples every frame".into());
     }
+    let qa_exit = args.iter().any(|a| a == "--qa-exit");
+    if qa_exit && record {
+        return Err("--qa-exit is a run option: a recording writes its own summary and has no QA exit status".into());
+    }
     if fast_forward && args.iter().any(|a| a == "--profile" || a.starts_with("--profile=") || a == "--profile-luau") {
         return Err("--fast-forward cannot be combined with --profile: profiled frames are stepped one by one".into());
     }
@@ -832,7 +844,7 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
         .map(|text| text.parse::<usize>().ok().filter(|&n| n > 0).ok_or("--max-output-bytes: not a positive byte count"))
         .transpose()?;
     let timing_check = record && (args.iter().any(|arg| arg == "--timing-check") || crate::env_track::var(crate::env_track::Key::R_ENGINE_TIMING_CHECK).as_deref() == Some("1"));
-    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward, inspect, inspect_svg, scene_svg, summary_out, save_out })
+    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward, qa_exit, qa_allowed: !record, inspect, inspect_svg, scene_svg, summary_out, save_out })
 }
 
 /// The exit code of a run whose status is `error` (its harness or a frame failed), with its summary printed and
@@ -1206,6 +1218,8 @@ fn run_in(emulator: &Emulator, args: &RecordArgs, host: &Host) -> Result<Done, S
 /// A run's summary once its frames ran; its status line counts from `started`.
 pub(crate) fn run_done(emulator: &Emulator, args: &RecordArgs, host: &Host, ran: Ran, started: std::time::Instant) -> Result<Done, String> {
     let engine = &emulator.engine;
+    let qa = crate::qa::summary(engine);
+    let qa_note = crate::qa::line_note(&qa);
     let spooled = engine.state.borrow_mut().output.take_spool();
     let state = engine.state.borrow();
     let output: Vec<Json> = state.output.entries.iter().map(crate::output::Entry::json).collect();
@@ -1218,7 +1232,7 @@ pub(crate) fn run_done(emulator: &Emulator, args: &RecordArgs, host: &Host, ran:
     }
     let unemulated = unemulated(engine);
     let used = unemulated_count(&unemulated);
-    let line = format!("{}: run {}; {} frames; {lines} output lines; {errors} errors{used}; {:.2}s", host.name, ran.status, ran.frames + 1, started.elapsed().as_secs_f64());
+    let line = format!("{}: run {}; {} frames; {lines} output lines; {errors} errors{used}{qa_note}; {:.2}s", host.name, ran.status, ran.frames + 1, started.elapsed().as_secs_f64());
     let mut summary = json!({
         "status": ran.status,
         "harness": ran.harness.to_string_lossy(),
@@ -1228,6 +1242,7 @@ pub(crate) fn run_done(emulator: &Emulator, args: &RecordArgs, host: &Host, ran:
         "duration": args.seconds,
         "errors": errors,
         "output": output,
+        "qa": qa,
     });
     if let Some(scene) = &state.physics {
         summary["physicsClock"] = scene.clock_summary(&state, engine.world().workspace);
@@ -1283,7 +1298,11 @@ pub(crate) fn run_done(emulator: &Emulator, args: &RecordArgs, host: &Host, ran:
         summary["saveOut"] = crate::build::save_snapshot(engine, &baseline, out, true, &mut warnings)?;
     }
     let output = spooled.map(|spool| spool.finish()).transpose()?;
-    Ok(Done { summary, line, checkpoint: ran.checkpoint, split: ran.split, framed: ran.framed, code: ran.code, unpreparable: ran.unchecked.clone(), output })
+    let mut code = ran.code;
+    if args.qa_exit && code == 0 && summary["qa"]["verdict"] != "pass" {
+        code = crate::qa::EXIT_VERDICT;
+    }
+    Ok(Done { summary, line, checkpoint: ran.checkpoint, split: ran.split, framed: ran.framed, code, unpreparable: ran.unchecked.clone(), output })
 }
 
 /// A summary's `unemulated` list (crate::output::unemulated): the members the run's scripts used that the engine does not
@@ -1490,6 +1509,10 @@ pub(crate) struct Checkpoint {
     between: std::cell::Cell<bool>,
     /// Its checkpoint was Context.FrameCheckpoint after frames
     framed: std::cell::Cell<bool>,
+    /// Its Context table belongs to a harness with `Prepare` before `Fill` (QA assertions are refused there)
+    preparing: std::cell::Cell<bool>,
+    /// QA assertions are accepted in this command (a `run`; false for `record`)
+    qa_enabled: std::cell::Cell<bool>,
     /// What the run read before its checkpoint that a prepared run cannot check (crate::files::unchecked)
     unchecked: std::cell::RefCell<Option<String>>,
 }
@@ -1874,6 +1897,7 @@ fn begin_run_as(lua: &Lua, engine: &Rc<Engine>, args: &RecordArgs, park: bool, s
     modules::mark_harness_tree(engine, module);
     let checkpoint = Rc::new(Checkpoint::default());
     checkpoint.park.set(park);
+    checkpoint.qa_enabled.set(args.qa_allowed);
     *checkpoint.late.borrow_mut() = Late::of(args);
     let shared = engine.lua.borrow().shared.clone().ok_or("no shared globals")?;
     // (one line, as it was: error positions name its line 1; Arm notes the harness's thread. The
@@ -1914,13 +1938,17 @@ fn begin_run_as(lua: &Lua, engine: &Rc<Engine>, args: &RecordArgs, park: bool, s
         let (engine, checkpoint) = (engine.clone(), checkpoint.clone());
         crate::lua::lua_fn(lua, move |lua, split: bool| {
             checkpoint.split.set(split);
+            checkpoint.preparing.set(split);
             context_table(lua, &engine, &checkpoint, split)
         })
         .map_err(lua_error)?
     };
     let fill = {
         let checkpoint = checkpoint.clone();
-        crate::lua::lua_fn(lua, move |lua, context: LuaTable| fill_context(lua, &context, &checkpoint.late.borrow())).map_err(lua_error)?
+        crate::lua::lua_fn(lua, move |lua, context: LuaTable| {
+            checkpoint.preparing.set(false);
+            fill_context(lua, &context, &checkpoint.late.borrow())
+        }).map_err(lua_error)?
     };
     let require: LuaFunction = engine.prelude().exports.get("Require").map_err(lua_error)?;
     let module_value = instance_value(lua, engine, module).map_err(lua_error)?;
@@ -2420,6 +2448,17 @@ fn mount_harness(engine: &Rc<Engine>, path: &std::path::Path, text: Option<&[u8]
     Ok(module)
 }
 
+/// Refuses QA assertions where they do not belong: `record`, or a harness's `Prepare` phase.
+fn qa_allowed(checkpoint: &Checkpoint, method: &str) -> LuaResult<()> {
+    if !checkpoint.qa_enabled.get() {
+        return Err(LuaError::runtime(format!("{method}: QA assertions are a run option (not available in record)")));
+    }
+    if checkpoint.preparing.get() {
+        return Err(LuaError::runtime(format!("{method}: not available in a harness's Prepare (assertions belong to Run)")));
+    }
+    Ok(())
+}
+
 /// How `--context` values become Lua values.
 fn context_options() -> LuaSerializeOptions {
     LuaSerializeOptions::new().set_array_metatable(false).serialize_none_to_null(false).serialize_unit_to_null(false)
@@ -2428,6 +2467,8 @@ fn context_options() -> LuaSerializeOptions {
 /// The harness's `Context`: the command's fields, Seconds, Fps (all but in a harness's Prepare,
 /// `split`: [`fill_context`] adds them after it), StandIn, ReadSource, Checkpoint and Mount.
 fn context_table(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Rc<Checkpoint>, split: bool) -> LuaResult<LuaTable> {
+    // (a harness with Prepare gets this table first in Prepare, then the same table in Run after Fill)
+    checkpoint.preparing.set(split);
     let context = if split {
         lua.create_table()?
     } else {
@@ -2580,6 +2621,36 @@ fn context_table(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Rc<Checkpoint>, sp
             Ok(())
         })?,
     )?;
+    // Context.Pass/Fail/Unmeasured/Assert(Id, ...): structured QA assertions kept apart from
+    // output lines and engine errors (qa.rs). Available in `run` (batch and loopback included);
+    // refused in `record` and in a harness's `Prepare` (the results belong to each Run).
+    for (name, status) in [("Pass", crate::qa::Status::Pass), ("Fail", crate::qa::Status::Fail), ("Unmeasured", crate::qa::Status::Unmeasured)] {
+        let e = engine.clone();
+        let cp = checkpoint.clone();
+        context.set(
+            name,
+            crate::lua::lua_fn(lua, move |lua, (id, details): (LuaValue, LuaValue)| {
+                let method = format!("Context.{name}");
+                qa_allowed(&cp, &method)?;
+                crate::qa::record(lua, &e, &method, status, id, details)
+            })?,
+        )?;
+    }
+    {
+        let e = engine.clone();
+        let cp = checkpoint.clone();
+        context.set(
+            "Assert",
+            crate::lua::lua_fn(lua, move |lua, (id, condition, details): (LuaValue, LuaValue, LuaValue)| {
+                qa_allowed(&cp, "Context.Assert")?;
+                let LuaValue::Boolean(passed) = condition else {
+                    return Err(LuaError::runtime("Context.Assert: boolean condition expected"));
+                };
+                let status = if passed { crate::qa::Status::Pass } else { crate::qa::Status::Fail };
+                crate::qa::record(lua, &e, "Context.Assert", status, id, details)
+            })?,
+        )?;
+    }
     // Context.SetRandomSeed(Seed): the run's random seed from here on, as R_ENGINE_RANDOM_SEED sets it for the
     // whole run: math.random is reseeded with it and the next unseeded Random.new() starts its sequence
     // from it. A harness varies its runs by seed this way without a service per seed (the variable keys

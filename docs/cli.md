@@ -30,6 +30,7 @@ r-engine run --harness path/to/Server.luau --run-context server --seconds 600 --
 r-engine run --harness path/to/Server.luau --run-context server --physics on --seconds 10   # Physics CPU simulation (Humanoid movement too)
 r-engine run --rojo default.project.json --run-context loopback --seconds 1 --inspect out.json --scene-svg plan.svg  # Inspect without a harness
 r-engine run --harness path/to/Probe.luau --seconds 1 --summary-out out/summary.json  # Also write the JSON summary atomically (alias --json-out)
+r-engine run --harness path/to/Probe.luau --seconds 1 --qa-exit  # Exit 3 unless Context.Pass/Fail/Unmeasured/Assert verdict is pass
 r-engine run --harness path/to/Probe.luau --seconds 1 --profile-luau  # Alias for --profile work (per-function/line Luau cost)
 r-engine capabilities                                     # Machine-readable JSON: commands, limits, physics, inspection, render policy
 r-engine run --batch jobs.json                            # Many runs in one process ("Batches" below); `--batch -` reads the jobs from standard input
@@ -69,6 +70,9 @@ r-engine run --harness Walk.luau --run-context server --physics on --seconds 5
 # Luau hotspot profile and compact JSON report (stdout summary and stderr status stay separate)
 r-engine run --harness Probe.luau --seconds 1 --profile-luau --profile-out out/profile
 r-engine profile report out/profile --json --top 20 --out out/profile.json
+
+# Structured QA verdict: run ok (engine) can still be QA FAIL; --qa-exit returns code 3
+r-engine run --harness Audit.luau --seconds 1 --qa-exit --summary-out out/audit.json
 ```
 
 **Building a place file (`r-engine build`):** `r-engine build <project options> -o <out.rbxl|out.rbxlx>` mounts the project through the same pipeline as `run` and `record` and writes it as a place file: `.rbxl` is the binary format, `.rbxlx` XML (chosen by the extension). It accepts the project options `--rojo <file.project.json>` (with `--rojo-at`), `--roots`, `--project`, `--place`, `--mount`, `--instance`, `--snapshot`, `--snapshot-dir`, `--assets-at` and `--assets` (through `--repo`/`--offline`/`--verbose` as for runs); at least one project source is required. No script runs and no player joins: the engine's starting instances (its `Camera`, default services, any local player) are left out, and only what the mount added or changed is written, including scripts' `Source`, attributes, tags, references, service and instance properties. Two builds of the same inputs are byte-identical, and loading the output as `--snapshot` gives the mounted project tree. The command prints one JSON summary on stdout (`status: "ok"`, `out` absolute path, `format` `rbxl`/`rbxlx`, `bytes`, `instances`, `services`, `warnings`); a build error (including a missing project source, a bad output extension or a failed mount) exits `1` with the reason on stderr, and usage errors exit `2`. Parent folders of `--out` are created and the file is written atomically. Example: `r-engine build --rojo default.project.json -o out/game.rbxlx`.
@@ -100,6 +104,10 @@ A harness is a `ModuleScript` mounted at `ReplicatedStorage.RInterfaceFixtures.<
 | `Context.ProfilePhase(Name)` | Marks a named profiling phase boundary (e.g., `"steady"`), capturing heap snapshots and phase counters. |
 | `Context.Advance(Seconds)` | (The harness's thread only, in a `pcall` too) Waits as `task.wait(Seconds)` does and returns what it returns. On a server run without physics, frames in which nothing would run or change are skipped while it waits, the clocks moving as stepping them would; the Output is the same. |
 | `Context.WorkSeconds()` | Returns deterministic script work charged so far in Studio seconds (independent of host CPU speed). |
+| `Context.Pass(id, details?)` | Records a structured QA assertion with status `pass`. `details` (optional table) accepts `expected`, `observed`, `evidence`, `step` and `reason`; values are copied at the call and converted to a bounded deterministic JSON subset. See [QA assertions and verdicts](#qa-assertions-and-verdicts---qa-exit). |
+| `Context.Fail(id, details?)` | Records a `fail` assertion (same details as `Pass`). |
+| `Context.Unmeasured(id, details?)` | Records an `unmeasured` assertion; requires a non-empty `reason` string and never counts as pass. |
+| `Context.Assert(id, condition, details?)` | Requires a strict boolean `condition`: `true` records `pass`, `false` records `fail`; any other type raises an error. |
 | `Context.ReseedRandoms(Seed)` | Reseeds all live `Random` objects deterministically from `Seed` + creation order; returns the count reseeded. |
 | `Context.SetRandomSeed(Seed)` | Reseeds `math.random` and subsequent unseeded `Random.new()` calls. |
 | `Context.FireEvent(Instance, Event, ...)` | Raises an unemulated engine event (e.g., `Humanoid.Running`, `RemoteEvent.OnServerEvent` or `TeleportService.TeleportInitFailed`) with `nil`, boolean, number, string, enum item, copied `buffer`, or `Instance` args. |
@@ -375,6 +383,7 @@ Play runs accept `--physics on|off`. The default is off. Set `R_ENGINE_PHYSICS=1
 `r-engine run` prints its summary as JSON on stdout (`r-engine record` too, and writes it as `summary.json`), and a one-line `r-engine: run ...` / `r-engine: record ...` status on stderr. Through `--service` the summary is the same. Redirecting stderr into stdout (`2>&1`) mixes the status and diagnostics into the JSON stream; capture the streams separately. For `run`, `--summary-out <file.json>` (alias `--json-out <file.json>`) also writes the same one-line JSON, including the spooled `output` array, atomically after creating parent folders; `record` refuses it (a recording writes `summary.json` inside `--out`), while `run --batch` jobs accept it as ordinary run arguments. The status line is not included in the file.
 
 - `status` (`ok`, `yielded`, `error`), `failure` (how it failed), `harness`, `mode`, `frames`, `fps`, `duration`, and `errors`: the output lines of kind `error`. With `--fast-forward` (run only): `fastForward`: `skippedFrames` (idle frames skipped), `steppedFrames` (schedule frames actually stepped) and `skippedSeconds` (virtual time covered by skips). With `--inspect` / `--inspect-svg` (run only): `inspect`: `{json, svg, guiObjects, parts, overlaps, issues, issuesTruncated}` (`json` and `svg` only when that file was written; the paths absolute). With `--scene-svg` (run only): `sceneSvg`: `{svg, parts, bounds, approximate}` (`bounds` is `[minX, minZ, maxX, maxZ]` or `null` with no parts; `svg` the absolute path). With `--save-out` (run only): `saveOut`: `{out, format, bytes, instances, services, warnings}` (the absolute path, `rbxl` or `rbxlx`, and the export's serialization warnings).
+- `qa` (`run` only): structured harness assertions, always present: `{schema, verdict, total, passed, failed, unmeasured, assertions}`. `verdict` is `pass` (at least one assertion, no `fail`, no `unmeasured`), `fail` (any `fail`), `unmeasured` (no `fail` but at least one `unmeasured`) or `none` (no assertions; never pass). It is independent of `status`: a run can be `status: "ok"` with `qa.verdict: "fail"`. The stderr status line adds `; QA: FAIL (n pass, n fail, n unmeasured)` when assertions were recorded.
 - `clientProfile` (a run started with a `--client-profile` or `R_ENGINE_CLIENT_PROFILE` layer, `--device` or `R_ENGINE_DEVICE`): `sources`, `digest` and `profile`, the set fields of the client profile it started with. A recording's `clientProfile.profile.device.kind` is the device it ran on (`desktop` where it says none).
 - `output` (`r-engine run`; a recording's lines are in `events.json`): every line in the order written, `{kind, message, time[, trace][, side][, userId]}` (`userId`: a roster's client's). Kinds: `print`, `info`, `warn`, `error`, and `missing`.
 - **Unemulated members:** a member that a script uses and `r-engine` does not emulate reports itself ([engine.md](engine.md#design-principles)): a method nothing implements, such as `Humanoid:UnequipTools`; a stub that would otherwise do nothing; or, with physics off, what only physics decides of a member, such as the walk `Humanoid:MoveTo` starts. A method nothing implements answers a stand-in value of the type Roblox's reflection gives it (`false`, `0`, `""`, an empty table, a new instance, the enum's first item, a connection nothing fires, a frame later for a method that yields), so the next line runs as in Roblox, and nil where the type fixes no value; a stub returns what it did. The value is never Roblox's answer: a run that lists any member is not trustworthy for what depends on it. A member is named by the class that declares it (`BasePart.GetTouchingParts`, whether a script called it on a `Part` or a `WedgePart`), so it has one entry and one count. A member that Roblox's reflection data lists for the class and `r-engine` lacks altogether (StudioService's methods and events, which rbx-dom does not describe; `src/lua/listed_members.rs`) is one too: a method reads as a function whose call reports it, and a property's or an event's read reports it and then raises `is not a valid member` as before, or with `--unemulated error` raises `StudioService.GetUserId is not emulated`. Where the script's identity lacks a capability the member needs, it answers what a client does and reports nothing: a property's read raises `The current thread cannot read 'Secrets' (lacking capability RobloxScript)`, a method reads as a function whose call raises `cannot call`, an event as a signal whose `Connect` raises `cannot connect` (measured at identity 4: `studio_service_members.luau`). A name the data does not list (`GetUserID`) raises `is not a valid member` in both modes. Its first use writes an output line of kind `missing` (`Humanoid.UnequipTools is not emulated`, its `trace` the script position), which LogService never sees and `errors` doesn't count. Later uses only add to the count, except with `--unemulated error` (below). The summary's `unemulated` lists every member used, most used first, then by name:
@@ -386,6 +395,56 @@ Play runs accept `--physics on|off`. The default is off. Set `R_ENGINE_PHYSICS=1
   With `--unemulated error` the use raises instead of answering the stand-in or doing nothing: an ordinary Luau string error in the calling thread, `<script path>:<line>: Humanoid.UnequipTools is not emulated`, whose text after the position is the `missing` line's. `pcall` catches it, so a test runner fails only the test that used the member, and a method that would yield raises before it waits. Every use writes its own `missing` line, not only the first, where it happened in the output's order and with that use's position as its `trace`, also when the script catches the error: a runner that prints a marker as each test starts can read which test made a use. A member's lines are as many as its `count`. They have no cap of their own. Like printed lines they count towards the output limit of a `--batch` job (256 MiB), and a job that passes it fails, so a run that succeeds has every line. Every use `unemulated` counts raises, except one the engine makes itself with no script call to raise into (a tween's step, a joining player's character load), which is only written and counted. A stub that stays quiet because a client does nothing a script can see is the same in both modes.
 
   `member` and `count` are the fields r-interface's scene diagnostics list too; `first` is where a script first used it (`<script path>:<line>`, the script's path in the DataModel, as error positions name it; in a `loadstring` chunk, the chunk as Luau's own errors write it, `[string "Chunk"]:1`, a long name cut as Luau cuts it), or `null` when the engine itself did (a tween's step). A loopback run lists both sides' uses together. The key is left out when nothing unemulated was used, and the status line then has no count of them; otherwise it adds `; N unemulated` after the errors. A test runner can fail or warn on the key's presence.
+
+## QA assertions and verdicts (`--qa-exit`)
+
+`r-engine run` separates the engine's outcome (`status`, `errors`) from the harness's test verdict (`summary.qa`). A harness records assertions on its `Context`:
+
+```lua
+return function(Context)
+	Context.Pass("spawn", { expected = true, observed = true })
+	Context.Fail("zombies.in_attack_range", {
+		expected = 10,
+		observed = 9,
+		step = "combat-range",
+		evidence = {
+			{ id = "Zombie17", position = Vector3.new(10, 4, -3), time = 12.35 },
+			{ part = workspace.Zombies.Zombie17 },
+		},
+	})
+	Context.Unmeasured("touch.input", { reason = "no touch device" })
+	Context.Assert("counter", 1 + 1 == 2, { expected = true, observed = true })
+end
+```
+
+- **Statuses:** `pass`, `fail`, `unmeasured`. `Context.Assert` requires a strict boolean condition (`true` → pass, `false` → fail); a non-boolean raises an error. `Context.Unmeasured` requires a non-empty `reason`; it never counts as pass. Blank IDs, duplicate IDs on the same run/side, unknown detail fields, non-finite numbers, unsupported value types and values past the limits raise clear errors and do not record an assertion.
+- **Details:** `expected`, `observed`, `evidence`, `step` (string or finite number) and `reason` (non-empty string). Values are copied at the call, so later mutation of the Lua table does not change the summary. Supported JSON conversion: `nil`, booleans, finite numbers, UTF-8 strings, tables (string-keyed objects or `1..n` arrays; empty table → `{}`; mixed keys error), `Vector2`/`Vector3`, `Color3`, `UDim`/`UDim2`, `CFrame`, enum items and `Instance` (serialized as the instance's DataModel path). Limits per assertion: 32 nested levels, 4096 values, 64 KiB per string; at most 10 000 assertions per engine.
+- **Recorded fields per assertion:** `id`, `status`, optional `step`/`expected`/`observed`/`reason`/`evidence`, simulated `time`, `frame`, and in loopback `side` (`"server"`/`"client"`) plus `userId` for roster clients. Loopback assertions from server, client and other clients are merged deterministically and tagged; the same ID may be used once per side.
+- **Verdict:** `pass` requires at least one assertion with no `fail` and no `unmeasured`; `fail` wins when any `fail` exists; otherwise `unmeasured` when any `unmeasured` exists; `none` when no assertion was recorded. `none` is never a pass. The top-level `status: "ok"` and `errors: 0` do not change.
+- **CI exit code:** `--qa-exit` (`run` only) returns exit code `3` when the engine ended without error but `qa.verdict != "pass"` (including `fail`, `unmeasured` and `none`). Engine/harness errors keep `1`; guard codes `124`–`126` keep precedence. Without `--qa-exit`, the exit code stays `0` even when `qa.verdict` is `fail`.
+- **Batch and stream:** each `--batch` and `--batch-stream` job's `summary` carries `qa`; each result also carries a compact top-level `qa: {verdict, total, passed, failed, unmeasured}`. With `--qa-exit` in the job arguments the job `code` is `3` when the verdict is not pass; the outer batch still exits `0` once its jobs ended (as documented under Batches).
+- **Where allowed:** `run` only (plain, server/client, loopback, batch, batch-stream). `record` refuses the calls with `QA assertions are a run option (not available in record)`, and a harness `Prepare` phase refuses them with `not available in a harness's Prepare (assertions belong to Run)`.
+
+Example summary fragment:
+
+```json
+{
+  "status": "ok",
+  "errors": 0,
+  "qa": {
+    "schema": 1,
+    "verdict": "fail",
+    "total": 4,
+    "passed": 2,
+    "failed": 1,
+    "unmeasured": 1,
+    "assertions": [
+      { "id": "zombies.in_attack_range", "status": "fail", "step": "combat-range", "expected": 10, "observed": 9,
+        "evidence": [{ "id": "Zombie17", "position": [10, 4, -3], "time": 12.35 }], "time": 12.35, "frame": 12 }
+    ]
+  }
+}
+```
 
 ## Geometry diagnostics (`r-engine run --inspect`)
 
@@ -468,6 +527,7 @@ r-engine run --harness Probe.luau --roots empty --snapshot out/scenario.rbxlx --
 | `0` | The run ended with status `ok` or `yielded`, including an early end through `@done`. Errors raised by other scripts (handlers, spawned threads) are counted in the summary's `errors` and don't change the code. |
 | `1` | The run's status is `error`: the harness function or a frame failed (`failure` says how; in a loopback run, either side's harness or any roster client's). The summary is printed on stdout and a recording's files are written, as for any other run. Also used when no run started (a missing `--harness` or harness file, an option value it cannot read); then stdout is empty and the reason is on stderr. |
 | `2` | Usage error: an unknown command, a `--profile` kind `r-engine` does not know, `R_ENGINE_HOST_CALL` / `R_ENGINE_HOST_TOKEN` values it cannot use (an address that is not numeric loopback, one variable without the other), or a `--batch` with a host whose `R_ENGINE_MAX_WALL_SECONDS` is no cap (the whole batch, before any job, an empty one too). |
+| `3` | `--qa-exit` (`run` only) and the engine finished without error (`status` `ok` or `yielded`) but `summary.qa.verdict` is not `pass` (`fail`, `unmeasured` or `none`). The summary is still printed. Engine/harness errors (`1`) and guards (`124`–`126`) keep precedence. |
 | `101` | `r-engine` panicked (a bug): no summary. |
 | `124`, `125`, `126` | A process guard stopped the run ([below](#limits-and-process-guards)): `124` a valid wall-clock cap that came (a cap that is no cap is a `1` or a batch's `2`, before anything runs). After `126` the summary is printed, with status `error`. |
 

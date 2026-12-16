@@ -15,6 +15,10 @@
 >   defaults, inspection outputs, profiling entry points and the CPU-only render policy.
 > - `r-engine run --summary-out <summary.json>` (alias `--json-out`): writes the same JSON summary as
 >   stdout atomically to a file (including the spooled `output` array).
+> - Structured QA verdicts (`summary.qa`): `Context.Pass`, `Context.Fail`, `Context.Unmeasured` and
+>   `Context.Assert` record per-assertion statuses and evidence independently of engine `status`/`errors`;
+>   `r-engine run --qa-exit` returns code `3` unless the verdict is `pass`. Batch and batch-stream results
+>   carry a compact `qa` block and the job code.
 > - `r-engine run --fast-forward`: skips idle frames of server play runs without physics, with the same
 >   clocks and Output as stepping every frame.
 > - `r-engine build --rojo <file.project.json> | --roots ... -o <out.rbxl|out.rbxlx>`: exports the mounted
@@ -163,6 +167,7 @@ r-engine run --harness Probe.luau --rojo default.project.json
 - **Inspection without writing a harness:** a loopback run without `--harness` boots the place's own scripts; use `--inspect out.json`, `--inspect-svg view.svg` (camera/GUI geometry) and/or `--scene-svg plan.svg` (approximate top-down XZ part footprints). All are CPU-only geometry, not renders. Real images remain `r-engine record` + `r-object render`/`video`.
 - **Humanoid movement:** `Humanoid:MoveTo` and character locomotion are simulated with `--physics on` (or `R_ENGINE_PHYSICS=1`); physics is off by default and without it the walk reports itself as unemulated.
 - **Luau cost:** `--profile work` (alias `--profile-luau`) records per-function/line instructions and priced work; `r-engine profile report <dir> --json` prints a compact report. `os.clock` stays the deterministic game clock; host CPU/wall measurements come from `--profile cpu`/`--profile time`.
+- **QA verdicts:** harnesses record `Context.Pass/Fail/Unmeasured/Assert`; `summary.qa.verdict` is separate from `status: "ok"`, and `--qa-exit` returns exit code `3` unless the verdict is `pass` (including no assertions). See [QA assertions and verdicts](docs/cli.md#qa-assertions-and-verdicts---qa-exit).
 
 <img src="docs/media/r-engine-run.webp" width="100%" alt="A Luau harness that creates a Part, tweens it, raycasts at it and changes an attribute, and the JSON r-engine run prints for it">
 

@@ -273,6 +273,218 @@ fn summary_out_flags_are_run_only_and_refuse_duplicates() {
     assert!(error.contains("run option"), "{error}");
 }
 
+#[test]
+fn qa_assertions_record_statuses_details_evidence_and_verdict() {
+    let harness = r#"
+return function(Context)
+	local part = Instance.new("Part")
+	part.Name = "Marker"
+	part.Parent = workspace
+	Context.Pass("pass-basic")
+	Context.Assert("assert-true", true, { expected = true, observed = true, step = 1 })
+	Context.Fail("fail-values", {
+		expected = 10,
+		observed = 9,
+		step = "count",
+		evidence = {
+			{ id = "Zombie17", position = Vector3.new(10, 4, -3), color = Color3.new(1, 0.5, 0) },
+			{ part = part },
+			"note",
+		},
+	})
+	Context.Unmeasured("unmeasured-touch", { reason = "no touch device", evidence = { reason = "missing" } })
+	Context.Assert("assert-false", false, { expected = true, observed = false })
+	print("@done")
+end
+"#;
+    let (summary, lines, dir) = run_harness("qa-basic", harness, &[]);
+    assert_eq!(summary["status"], "ok", "{summary}");
+    assert_eq!(summary["errors"], 0, "{summary}");
+    assert_eq!(lines, vec!["@done"], "{lines:?}");
+    let qa = &summary["qa"];
+    assert_eq!(qa["schema"], 1);
+    assert_eq!(qa["verdict"], "fail");
+    assert_eq!((qa["total"].as_u64(), qa["passed"].as_u64(), qa["failed"].as_u64(), qa["unmeasured"].as_u64()), (Some(5), Some(2), Some(2), Some(1)), "{qa}");
+    let items = qa["assertions"].as_array().unwrap();
+    assert_eq!(items.len(), 5, "{qa}");
+    let find = |id: &str| items.iter().find(|item| item["id"] == id).unwrap_or_else(|| panic!("no assertion {id}: {qa}"));
+    let pass = find("pass-basic");
+    assert_eq!(pass["status"], "pass");
+    assert!(pass.get("expected").is_none() && pass.get("evidence").is_none(), "{pass}");
+    assert!(pass["time"].as_f64().is_some() && pass["frame"].as_u64().is_some(), "{pass}");
+    let assert_true = find("assert-true");
+    assert_eq!(assert_true["status"], "pass");
+    assert_eq!(assert_true["step"].as_f64(), Some(1.0));
+    assert_eq!((assert_true["expected"].as_bool(), assert_true["observed"].as_bool()), (Some(true), Some(true)));
+    let fail = find("fail-values");
+    assert_eq!(fail["status"], "fail");
+    assert_eq!(fail["expected"].as_f64(), Some(10.0));
+    assert_eq!(fail["observed"].as_f64(), Some(9.0));
+    assert_eq!(fail["step"], "count");
+    let evidence = fail["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 3, "{evidence:?}");
+    assert_eq!(evidence[0]["id"], "Zombie17");
+    let position: Vec<f64> = evidence[0]["position"].as_array().unwrap().iter().map(|value| value.as_f64().unwrap()).collect();
+    assert_eq!(position, vec![10.0, 4.0, -3.0]);
+    let color: Vec<f64> = evidence[0]["color"].as_array().unwrap().iter().map(|value| value.as_f64().unwrap()).collect();
+    assert_eq!(color, vec![1.0, 0.5, 0.0]);
+    assert_eq!(evidence[1]["part"], "Workspace.Marker");
+    assert_eq!(evidence[2], "note");
+    let unmeasured = find("unmeasured-touch");
+    assert_eq!(unmeasured["status"], "unmeasured");
+    assert_eq!(unmeasured["reason"], "no touch device");
+    assert_eq!(unmeasured["evidence"]["reason"], "missing");
+    assert_eq!(find("assert-false")["status"], "fail");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn qa_verdicts_cover_none_pass_and_unmeasured() {
+    let (none, _, none_dir) = run_harness("qa-none", "return function() print('@done') end", &[]);
+    assert_eq!(none["status"], "ok");
+    assert_eq!(none["qa"]["verdict"], "none");
+    assert_eq!(none["qa"]["total"], 0);
+    assert_eq!(none["qa"]["assertions"], serde_json::json!([]));
+
+    let (pass, _, pass_dir) = run_harness("qa-pass", "return function(Context) Context.Pass('ok') Context.Assert('also', true) print('@done') end", &[]);
+    assert_eq!(pass["qa"]["verdict"], "pass");
+    assert_eq!((pass["qa"]["total"].as_u64(), pass["qa"]["passed"].as_u64()), (Some(2), Some(2)));
+
+    let (unmeasured, _, unmeasured_dir) = run_harness("qa-unmeasured", "return function(Context) Context.Unmeasured('skip', {reason='no device'}) print('@done') end", &[]);
+    assert_eq!(unmeasured["qa"]["verdict"], "unmeasured");
+    assert_eq!(unmeasured["qa"]["unmeasured"], 1);
+    assert_eq!(unmeasured["qa"]["passed"], 0);
+    for dir in [none_dir, pass_dir, unmeasured_dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn qa_invalid_calls_raise_clear_errors_and_keep_valid_assertions() {
+    let harness = r#"
+return function(Context)
+	local function check(name, fn)
+		local ok, err = pcall(fn)
+		print(name .. "|" .. tostring(ok) .. "|" .. tostring(err))
+	end
+	check("nonbool", function() Context.Assert("x", 1) end)
+	check("reason", function() Context.Unmeasured("u", {}) end)
+	check("blank-id", function() Context.Pass("  ") end)
+	check("bad-details", function() Context.Pass("d", 5) end)
+	check("unknown-field", function() Context.Pass("k", { Expected = true }) end)
+	check("mixed-keys", function() Context.Pass("m", { expected = { [1] = 1, a = 2 } }) end)
+	check("nan", function() Context.Pass("n", { expected = 0 / 0 }) end)
+	local deep = {}
+	local at = deep
+	for _ = 1, 40 do
+		at.next = {}
+		at = at.next
+	end
+	check("deep", function() Context.Pass("deep", { evidence = deep }) end)
+	check("dup", function() Context.Pass("dup") Context.Pass("dup") end)
+	print("@done")
+end
+"#;
+    let (summary, lines, dir) = run_harness("qa-invalid", harness, &[]);
+    assert_eq!(summary["status"], "ok", "{summary}");
+    let line = |name: &str| lines.iter().find(|line| line.starts_with(&format!("{name}|"))).unwrap_or_else(|| panic!("no line {name}: {lines:?}"));
+    assert!(line("nonbool").starts_with("nonbool|false|") && line("nonbool").contains("boolean condition expected"), "{}", line("nonbool"));
+    assert!(line("reason").contains("Unmeasured needs a non-empty reason"), "{}", line("reason"));
+    assert!(line("blank-id").contains("id must be a non-empty string"), "{}", line("blank-id"));
+    assert!(line("bad-details").contains("details must be a table or nil"), "{}", line("bad-details"));
+    assert!(line("unknown-field").contains("unknown details field \"Expected\""), "{}", line("unknown-field"));
+    assert!(line("mixed-keys").contains("mixes string and number keys"), "{}", line("mixed-keys"));
+    assert!(line("nan").contains("non-finite number"), "{}", line("nan"));
+    assert!(line("deep").contains("nested deeper than 32 levels"), "{}", line("deep"));
+    assert!(line("dup").contains("duplicate assertion id \"dup\""), "{}", line("dup"));
+    // (only the first "dup" assertion was recorded; failed calls left no entries)
+    let qa = &summary["qa"];
+    assert_eq!(qa["verdict"], "pass", "{qa}");
+    assert_eq!(qa["total"], 1, "{qa}");
+    assert_eq!(qa["assertions"][0]["id"], "dup");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn qa_loopback_merges_both_sides_and_allows_same_id_per_side() {
+    let harness = r#"
+return {
+	Server = function(Context)
+		Context.Pass("shared", { expected = "server" })
+		Context.Assert("server-fail", false, { expected = true, observed = false })
+	end,
+	Client = function(Context)
+		Context.Fail("shared", { expected = 10, observed = 9 })
+		Context.Unmeasured("client-skip", { reason = "not measured" })
+		print("@done")
+	end,
+}
+"#;
+    let (summary, _, dir) = run_harness("qa-loopback", harness, &["--run-context", "loopback"]);
+    assert_eq!(summary["status"], "ok", "{summary}");
+    let qa = &summary["qa"];
+    assert_eq!(qa["verdict"], "fail", "{qa}");
+    assert_eq!((qa["total"].as_u64(), qa["passed"].as_u64(), qa["failed"].as_u64(), qa["unmeasured"].as_u64()), (Some(4), Some(1), Some(2), Some(1)), "{qa}");
+    let items = qa["assertions"].as_array().unwrap();
+    let shared: Vec<&Json> = items.iter().filter(|item| item["id"] == "shared").collect();
+    assert_eq!(shared.len(), 2, "{qa}");
+    assert!(shared.iter().any(|item| item["status"] == "pass" && item["side"] == "server"));
+    assert!(shared.iter().any(|item| item["status"] == "fail" && item["side"] == "client" && item["observed"] == 9));
+    assert!(items.iter().any(|item| item["id"] == "server-fail" && item["side"] == "server"));
+    assert!(items.iter().any(|item| item["id"] == "client-skip" && item["side"] == "client" && item["status"] == "unmeasured"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn qa_assertions_are_refused_in_prepare() {
+    let harness = r#"
+return {
+	Prepare = function(Context)
+		Context.Pass("prepared")
+	end,
+	Run = function(Context) end,
+}
+"#;
+    let (summary, _, dir) = run_harness("qa-prepare", harness, &[]);
+    assert_eq!(summary["status"], "error", "{summary}");
+    let messages: Vec<String> = summary["output"].as_array().unwrap().iter().filter_map(|line| line["message"].as_str().map(str::to_string)).collect();
+    assert!(messages.iter().any(|message| message.contains("not available in a harness's Prepare")), "{messages:?}");
+    assert_eq!(summary["qa"]["verdict"], "none", "{summary}");
+    let _ = std::fs::remove_dir_all(dir);
+
+    // (the same Context table is used by Run after Fill: assertions are allowed there)
+    let harness = r#"
+return {
+	Prepare = function(Context) end,
+	Run = function(Context)
+		Context.Assert("in-run", true, { expected = true, observed = true })
+		print("@done")
+	end,
+}
+"#;
+    let (summary, _, dir) = run_harness("qa-prepare-run", harness, &[]);
+    assert_eq!(summary["status"], "ok", "{summary}");
+    assert_eq!(summary["qa"]["verdict"], "pass", "{summary}");
+    assert_eq!(summary["qa"]["assertions"][0]["id"], "in-run");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn qa_exit_flag_is_run_only() {
+    let words = |list: &[&str]| list.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+    let base = ["--harness", "Harness.luau", "--roots", "empty", "--seconds", "0.1"];
+    let mut run = words(&base);
+    run.push("--qa-exit".into());
+    let args = run::parse(&run, false).unwrap();
+    assert!(args.qa_exit && args.qa_allowed);
+    let args = run::parse(&words(&base), false).unwrap();
+    assert!(!args.qa_exit && args.qa_allowed);
+    let mut record = words(&base);
+    record.push("--qa-exit".into());
+    let error = run::parse(&record, true).unwrap_err();
+    assert!(error.contains("run option"), "{error}");
+}
+
 /// A one-triangle GLB with POSITION (0,0,0), (2,0,0), (0,4,1), node translation [10,0,0] and scale [2,1,1].
 fn triangle_glb() -> Vec<u8> {
     let json = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"translation":[10,0,0],"scale":[2,1,1]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,4,1]}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],"buffers":[{"byteLength":36}]}"#;

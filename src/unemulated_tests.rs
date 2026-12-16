@@ -298,7 +298,7 @@ end
     assert!(missing_lines(&summary).is_empty() && summary.get("unemulated").is_none(), "{summary}");
 }
 
-/// A run that uses nothing unemulated has no `missing` line and no `unemulated` key: its summary is as it was
+/// A run that uses nothing unemulated has no `missing` line and no `unemulated` key.
 #[test]
 fn a_clean_run_lists_nothing() {
     let summary = run_harness(
@@ -324,7 +324,7 @@ end
     ]);
     assert!(missing_lines(&summary).is_empty(), "{summary}");
     let keys: Vec<&str> = summary.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["duration", "errors", "fps", "frames", "harness", "mode", "output", "status"]);
+    assert_eq!(keys, ["duration", "errors", "fps", "frames", "harness", "mode", "output", "qa", "status"]);
 }
 
 /// Methods the engine registered as doing nothing where a client does something a script can see report themselves now (a
