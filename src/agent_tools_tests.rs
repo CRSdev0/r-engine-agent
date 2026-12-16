@@ -251,6 +251,14 @@ fn summary_out_flags_are_run_only_and_refuse_duplicates() {
     missing.push("--summary-out".into());
     let error = run::parse(&missing, false).unwrap_err();
     assert!(error.contains("needs a file path"), "{error}");
+    let mut missing_before_flag = words(&base);
+    missing_before_flag.extend(["--summary-out", "--scene-svg", "plan.svg"].iter().map(|word| word.to_string()));
+    let error = run::parse(&missing_before_flag, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
+    let mut missing_json_before_flag = words(&base);
+    missing_json_before_flag.extend(["--json-out", "--inspect", "inspect.json"].iter().map(|word| word.to_string()));
+    let error = run::parse(&missing_json_before_flag, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
     let mut dash = words(&base);
     dash.extend(["--summary-out", "-"].iter().map(|word| word.to_string()));
     let error = run::parse(&dash, false).unwrap_err();

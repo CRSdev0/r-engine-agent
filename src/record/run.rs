@@ -684,7 +684,7 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
     if engine.place.is_none() && engine.roots.is_empty() {
         engine.place = Some("game".into());
     }
-    let value = |key: &str| args.iter().position(|a| a == key).and_then(|i| args.get(i + 1)).cloned();
+    let value = |key: &str| args.iter().position(|a| a == key).and_then(|i| args.get(i + 1)).filter(|text| !text.starts_with("--")).cloned();
     let loopback = engine.run_context.as_deref() == Some("loopback");
     // (a loopback run without a harness boots both sides from the place's own scripts: an empty path)
     let harness = match value("--harness") {

@@ -517,6 +517,14 @@ fn inspect_flags_are_run_only_and_need_paths() {
     missing_scene.push("--scene-svg".into());
     let error = run::parse(&missing_scene, false).unwrap_err();
     assert!(error.contains("needs a file path"), "{error}");
+    let mut missing_scene_before_flag = words(&base);
+    missing_scene_before_flag.extend(["--scene-svg", "--inspect", "out.json"].iter().map(|word| word.to_string()));
+    let error = run::parse(&missing_scene_before_flag, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
+    let mut missing_inspect_before_flag = words(&base);
+    missing_inspect_before_flag.extend(["--inspect", "--inspect-svg", "out.svg"].iter().map(|word| word.to_string()));
+    let error = run::parse(&missing_inspect_before_flag, false).unwrap_err();
+    assert!(error.contains("needs a file path"), "{error}");
     let mut record_scene = words(&base);
     record_scene.extend(["--scene-svg", "plan.svg"].iter().map(|word| word.to_string()));
     let error = run::parse(&record_scene, true).unwrap_err();

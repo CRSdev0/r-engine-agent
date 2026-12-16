@@ -54,7 +54,7 @@ pub fn report() -> Json {
         },
         "run": {
             "summary": {
-                "stdout": "one line of JSON (status, frames, output array, errors, and optional inspect/saveOut fields)",
+                "stdout": "one line of JSON (status, frames, output array, errors, and optional inspect/sceneSvg/saveOut fields)",
                 "stderr": "status line, profiler summaries and diagnostics; capture stdout and stderr separately",
                 "fileFlags": [
                     "--summary-out <file.json>",
