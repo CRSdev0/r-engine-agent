@@ -1477,6 +1477,7 @@ impl Engine {
         let mut output = output::Output::default();
         output.verbose = options.verbose;
         let sched = scheduler::Scheduler::new(&options);
+        let initial_random_seed = sched.random_seed;
         let profile = RefCell::new(Rc::new(options.profile.clone()));
         Ok(Rc::new(Engine {
             profile,
@@ -1487,7 +1488,7 @@ impl Engine {
                 signals: Default::default(),
                 sched,
                 output,
-                qa: Default::default(),
+                qa: qa::Qa::new(initial_random_seed),
                 log_history: Default::default(),
                 project: Default::default(),
                 collection: Default::default(),

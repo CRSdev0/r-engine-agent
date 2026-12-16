@@ -303,6 +303,9 @@ end
     assert_eq!(lines, vec!["@done"], "{lines:?}");
     let qa = &summary["qa"];
     assert_eq!(qa["schema"], 1);
+    assert!(qa["engineVersion"].as_str().is_some_and(|version| !version.is_empty()), "{qa}");
+    assert_eq!(qa["seed"].as_f64(), Some(1.0), "{qa}");
+    assert!(qa.get("place").is_none(), "no --snapshot was passed: {qa}");
     assert_eq!(qa["verdict"], "fail");
     assert_eq!((qa["total"].as_u64(), qa["passed"].as_u64(), qa["failed"].as_u64(), qa["unmeasured"].as_u64()), (Some(5), Some(2), Some(2), Some(1)), "{qa}");
     let items = qa["assertions"].as_array().unwrap();

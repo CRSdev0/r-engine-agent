@@ -63,6 +63,7 @@ pub fn report() -> Json {
             },
             "qa": {
                 "schema": 1,
+                "metadata": ["engineVersion", "seed", "place (optional: source=snapshots, count, sha256 over explicit --snapshot files)"],
                 "assertionStatuses": ["pass", "fail", "unmeasured"],
                 "verdicts": ["pass", "fail", "unmeasured", "none"],
                 "verdictRule": "pass requires at least one assertion with no fail and no unmeasured; fail wins over unmeasured; no assertions is none, never pass",
@@ -86,6 +87,13 @@ pub fn report() -> Json {
                 },
                 "batch": "run --batch and run --batch-stream results also carry a compact top-level qa block {verdict,total,passed,failed,unmeasured}",
                 "refusedIn": ["record", "harness Prepare"]
+            },
+            "batchStream": {
+                "flag": "--batch-stream",
+                "options": ["--workers <n>", "--threads <n>", "--no-parent-watch"],
+                "input": "one JSON job per line on stdin: {id, args, harness?, dependencies?, envOverrides?, maxThreads?}",
+                "output": "one JSON result line per job as soon as that job ends (not input order), including qa compact block and summary",
+                "exit": "0 after input closes and the jobs taken finish, whatever their codes; bad input lines get code 2"
             },
             "harness": {
                 "plainRuns": "--harness <file.luau> is required for plain client/server runs",
@@ -192,6 +200,7 @@ mod tests {
         assert_eq!(report["run"]["qa"]["schema"], 1);
         assert_eq!(report["run"]["qa"]["exitFlag"]["code"], 3);
         assert_eq!(report["run"]["qa"]["verdicts"], serde_json::json!(["pass", "fail", "unmeasured", "none"]));
+        assert_eq!(report["run"]["batchStream"]["flag"], "--batch-stream");
         assert_eq!(report["run"]["profiles"]["luauAlias"], "--profile-luau is an alias for --profile work");
         assert!(report["run"]["profiles"]["kinds"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "work")));
         let diagnostics = report["renderPolicy"]["diagnostics"].as_array().unwrap();

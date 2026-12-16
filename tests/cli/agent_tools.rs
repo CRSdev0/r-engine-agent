@@ -19,7 +19,7 @@ fn scratch(name: &str) -> PathBuf {
 fn r_engine(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_r-engine"));
     command.current_dir(root);
-    for name in ["R_ENGINE_PROFILE", "R_ENGINE_PROFILE_OUT", "R_ENGINE_PROFILE_COUNTERS", "R_ENGINE_SCRIPT_TIMEOUT", "R_ENGINE_MAX_WALL_SECONDS", "R_ENGINE_MAX_SCRIPT_TIMEOUTS", "R_ENGINE_PARENT_WATCH"] {
+    for name in ["R_ENGINE_PROFILE", "R_ENGINE_PROFILE_OUT", "R_ENGINE_PROFILE_COUNTERS", "R_ENGINE_SCRIPT_TIMEOUT", "R_ENGINE_MAX_WALL_SECONDS", "R_ENGINE_MAX_SCRIPT_TIMEOUTS", "R_ENGINE_PARENT_WATCH", "R_ENGINE_RANDOM_SEED"] {
         command.env_remove(name);
     }
     command
@@ -171,6 +171,31 @@ fn qa_verdict_and_code_propagate_through_batch_and_batch_stream() {
     assert_eq!(result["code"], 3, "{result}");
     assert_eq!(result["qa"]["verdict"], "fail", "{result}");
     assert_eq!(result["summary"]["qa"]["verdict"], "fail", "{result}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn qa_metadata_reports_version_seed_and_snapshot_fingerprint() {
+    let root = scratch("qa-meta");
+    let harness = harness_file(&root, "Meta.luau", "return function(Context)\n\tContext.Pass('ok')\n\tprint('@done')\nend\n");
+    let snapshot = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("data").join("http-enabled.rbxlx");
+    let done = r_engine(&root)
+        .args(["run", "--harness"])
+        .arg(&harness)
+        .arg("--snapshot")
+        .arg(&snapshot)
+        .args(["--seconds", "0.05"])
+        .output()
+        .unwrap();
+    assert_eq!(done.status.code(), Some(0), "{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    let summary: Json = serde_json::from_slice(&done.stdout).unwrap();
+    let qa = &summary["qa"];
+    assert_eq!(qa["engineVersion"], env!("CARGO_PKG_VERSION"), "{qa}");
+    assert_eq!(qa["seed"].as_f64(), Some(1.0), "{qa}");
+    assert_eq!(qa["place"]["source"], "snapshots", "{qa}");
+    assert_eq!(qa["place"]["count"], 1, "{qa}");
+    assert_eq!(qa["place"]["sha256"].as_str().map(str::len), Some(64), "{qa}");
+    assert_eq!(qa["verdict"], "pass", "{qa}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

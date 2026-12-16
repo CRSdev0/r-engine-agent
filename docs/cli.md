@@ -34,6 +34,7 @@ r-engine run --harness path/to/Probe.luau --seconds 1 --qa-exit  # Exit 3 unless
 r-engine run --harness path/to/Probe.luau --seconds 1 --profile-luau  # Alias for --profile work (per-function/line Luau cost)
 r-engine capabilities                                     # Machine-readable JSON: commands, limits, physics, inspection, render policy
 r-engine run --batch jobs.json                            # Many runs in one process ("Batches" below); `--batch -` reads the jobs from standard input
+r-engine run --batch-stream --workers 4 < jobs.jsonl      # Live JSONL: one result line per job as soon as it ends
 r-engine build --rojo default.project.json -o juego.rbxlx # Export the same mounted tree as a place file (.rbxlx XML or .rbxl binary)
 r-engine record --service ...                             # Run via warm background service
 r-engine record ... --profile                             # Print wall-time phase breakdown to stderr
@@ -64,6 +65,10 @@ r-engine run --harness Setup.luau --script-timeout 0 --max-wall-seconds 0   # no
 r-engine run --rojo default.project.json --run-context loopback --seconds 2 \
   --inspect out/inspect.json --inspect-svg out/view.svg --scene-svg out/plan.svg
 
+# Loopback from a saved place: boot its server+client scripts before the harness; omit --harness to run only the place
+r-engine run --snapshot ./place.rbxlx --run-context loopback --boot-scripts \
+  --harness Loop.luau --seconds 20 --viewport 390x844 --qa-exit --summary-out out/loop.json
+
 # Humanoid:MoveTo / character control needs CPU physics (off by default)
 r-engine run --harness Walk.luau --run-context server --physics on --seconds 5
 
@@ -80,6 +85,18 @@ r-engine run --harness Audit.luau --seconds 1 --qa-exit --summary-out out/audit.
 **Batches:** `r-engine run --batch <jobs.json>` runs many independent runs in one process, on `workers` threads (as many as the machine's processors when not given; one, the jobs in their order, when the process has a host for `Context.HostCall`): `{"workers": 4, "jobs": [{"id": "a", "args": ["--harness", "A.luau", "--seconds", "1"]}, ...]}`. Each job is an `r-engine run` of its own in every way that shows: its own engine, VM and DataModel, the arguments an `r-engine run` takes, its own summary and exit code, and its own wall-clock cap when its arguments give `--max-wall-seconds` (with a host, every job has a cap unless a `0` turns it off: below). Every job's wall clock (`os.time`, `DateTime.now`, `tick`, LogService's timestamps in a run with a host) starts at the hour the batch started in, unless `R_INTERFACE_EPOCH` or a frozen clock sets one, so a job that starts later reads the same hour; the hour is the batch's alone: another batch, or a run outside the batch in the same process (a library host's own), takes the hour it starts in. The jobs share what the process read and compiled (module bytecode, parsed JSON, directory listings), which stay as they were read for the whole batch. The batch prints one line, `{"results": [{"id", "code", "wallSeconds", "summary"}, ...]}` in the jobs' order (a job whose arguments were refused has `"error"` and code 1 instead of a summary; a job that panicked, a bug, has its error too, and the jobs its worker did not reach say so; `"dependencies": true` on a job adds the files it read; `wallSeconds` is real time), and exits 0 once every job has ended, whatever their codes. `--service` beside `--batch` changes nothing: the batch runs in its own process. A failed assertion of the Luau VM's (a build that keeps them) still stops the process, but first writes `r-engine: Luau assertion failed: <expression> at <file>:<line> (<function>); job <id>` to stderr, then the results line on stdout with the jobs that had finished and every other job as `"code": 1` with `"error": "not finished: the process stopped at a Luau assertion (...)"`, then `r-engine: Luau assertion failed in script <chunk>:<line>` for the script the scheduler was running (a run outside a batch writes the two stderr lines, without the job).
 
 `--batch -` reads the jobs from standard input instead of a file. A job's `"harness"` is its harness's text, given with the job: its `--harness <name.luau>` then only names the harness (the module is named by the file's stem, as a file's would be) and no file is read. A caller that makes its harnesses up, as `tools/parity/run.mjs` does for its probes, therefore writes no file at all for a batch.
+
+### Batch streams (`r-engine run --batch-stream`)
+
+Runs `--batch` jobs as a live JSONL stream instead of one result at the end.
+
+```sh
+r-engine run --batch-stream --workers 4 --threads 4 < jobs.jsonl
+```
+
+- **Input:** one JSON job per line on stdin, the same job object as `--batch` plus optional per-job fields: `{"id", "args", "harness"?, "dependencies"?, "envOverrides"?, "maxThreads"?}`. `harness` is the harness's text (no file is read for it); `envOverrides` maps environment switches to a string or `null` to unset them for that job alone; `maxThreads` (default 1) bounds that job's physics threads. Blank lines are ignored; a line that is not a job gets an immediate result with `code: 2` (`id` when it has one).
+- **Output:** each job gets one JSON line as soon as it finishes, so the first result can arrive while later jobs are still running; results are not in input order. A result has `id`, `code`, `wallSeconds`, `wallMs`, optional `cpuMs`, `traceSha256`, `envReadsComplete`, `envReads`, optional `dependencies`, the compact `qa` block, optional `error`, and `summary` last. `code` is the job's run code (including `3` with `--qa-exit` and a non-pass QA verdict); the stream itself exits `0` once stdin closes and all jobs taken have finished, whatever their codes. `traceSha256` hashes a job's summary without its harness path or host timing fields.
+- **Workers and switches:** `--workers <n>` runs that many jobs at once (default logical CPU count), `--threads <n>` sets the physics threads shared across them (default equal to workers when `--workers` is given, else logical CPUs). `--no-parent-watch` disables the parent-process guard. A job with a failed VM assertion (a bug) ends alone. Jobs that call `Context.HostCall` are refused by the stream (run them with `--batch`). `R_ENGINE_BATCH_STREAM=0` falls back to running each job as a `--batch` of its own in a child process; `R_ENGINE_BYTECODE_CACHE=0` stops compiled Luau being shared between jobs.
 
 **Lune scripts (`r-engine lune`):** `r-engine lune <script.luau> [--] [args...]` runs a standalone Lune script, outside r-engine's engine and with no harness: its `require` gives Lune's seven core libraries (`@lune/fs`, `@lune/luau`, `@lune/process`, `@lune/roblox`, `@lune/serde`, `@lune/stdio`, `@lune/task`), `process.args` holds the arguments after the script, and its files run in r-engine's Luau VM, compiled to native code where the machine supports it. `print` writes to stdout and `warn` to stderr. The command exits with the code the script passes to `process.exit`, else 0, or 1 when the script raises an error; with no arguments it prints its usage and exits 2. `r-engine lune --batch <jobs.json>` runs `{"workers": 4, "jobs": [{"id": "a", "script": "a.luau", "args": ["x"]}, ...]}` on `workers` threads (as many as the machine's processors when not given). Its jobs share compiled bytecode, the output of `git show <hash>:<path>`, and the files and folders read by relative paths inside the current folder until a job writes, copies, moves or removes something there. It prints one line, `{"results": [{"id", "code", "wallSeconds", "output"}, ...]}` in the jobs' order (`output`: what the job printed, stdout and stderr together; `"trace": true` on a job adds `trace`, its read set: `cacheable`, `files`, `dirs`, `stats`, `env`, `gitShows`), and exits 0 once every job has ended.
 
@@ -420,6 +437,7 @@ end
 - **Statuses:** `pass`, `fail`, `unmeasured`. `Context.Assert` requires a strict boolean condition (`true` → pass, `false` → fail); a non-boolean raises an error. `Context.Unmeasured` requires a non-empty `reason`; it never counts as pass. Blank IDs, duplicate IDs on the same run/side, unknown detail fields, non-finite numbers, unsupported value types and values past the limits raise clear errors and do not record an assertion.
 - **Details:** `expected`, `observed`, `evidence`, `step` (string or finite number) and `reason` (non-empty string). Values are copied at the call, so later mutation of the Lua table does not change the summary. Supported JSON conversion: `nil`, booleans, finite numbers, UTF-8 strings, tables (string-keyed objects or `1..n` arrays; empty table → `{}`; mixed keys error), `Vector2`/`Vector3`, `Color3`, `UDim`/`UDim2`, `CFrame`, enum items and `Instance` (serialized as the instance's DataModel path). Limits per assertion: 32 nested levels, 4096 values, 64 KiB per string; at most 10 000 assertions per engine.
 - **Recorded fields per assertion:** `id`, `status`, optional `step`/`expected`/`observed`/`reason`/`evidence`, simulated `time`, `frame`, and in loopback `side` (`"server"`/`"client"`) plus `userId` for roster clients. Loopback assertions from server, client and other clients are merged deterministically and tagged; the same ID may be used once per side.
+- **Reproducibility metadata:** `qa.engineVersion` is the build version, `qa.seed` is the scheduler's initial random seed (`R_ENGINE_RANDOM_SEED`, default `1`), and when `--snapshot` files were given `qa.place` is `{source: "snapshots", count, sha256}`, a SHA-256 over the concatenated SHA-256 digests of those files in argument order. `--rojo`/`--roots` projects have no `place` fingerprint (their resolved file set belongs to the mount); the field is absent rather than guessed.
 - **Verdict:** `pass` requires at least one assertion with no `fail` and no `unmeasured`; `fail` wins when any `fail` exists; otherwise `unmeasured` when any `unmeasured` exists; `none` when no assertion was recorded. `none` is never a pass. The top-level `status: "ok"` and `errors: 0` do not change.
 - **CI exit code:** `--qa-exit` (`run` only) returns exit code `3` when the engine ended without error but `qa.verdict != "pass"` (including `fail`, `unmeasured` and `none`). Engine/harness errors keep `1`; guard codes `124`–`126` keep precedence. Without `--qa-exit`, the exit code stays `0` even when `qa.verdict` is `fail`.
 - **Batch and stream:** each `--batch` and `--batch-stream` job's `summary` carries `qa`; each result also carries a compact top-level `qa: {verdict, total, passed, failed, unmeasured}`. With `--qa-exit` in the job arguments the job `code` is `3` when the verdict is not pass; the outer batch still exits `0` once its jobs ended (as documented under Batches).
@@ -433,6 +451,9 @@ Example summary fragment:
   "errors": 0,
   "qa": {
     "schema": 1,
+    "engineVersion": "0.29.0",
+    "seed": 1,
+    "place": { "source": "snapshots", "count": 1, "sha256": "…" },
     "verdict": "fail",
     "total": 4,
     "passed": 2,

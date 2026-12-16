@@ -68,11 +68,20 @@ pub struct Assertion {
     pub user_id: Option<i64>,
 }
 
-/// Assertions recorded on one engine side (also tracks IDs already used on that side).
+/// Assertions recorded on one engine side (also tracks IDs already used on that side), with the
+/// scheduler's initial random seed for reproducibility metadata.
 #[derive(Default, Debug)]
 pub struct Qa {
+    pub seed: f64,
     pub assertions: Vec<Assertion>,
     seen: FxHashSet<String>,
+}
+
+impl Qa {
+    /// An empty QA state recording `seed` as the run's initial random seed.
+    pub fn new(seed: f64) -> Qa {
+        Qa { seed, ..Qa::default() }
+    }
 }
 
 /// `Context.Pass` / `Fail` / `Unmeasured` / `Assert`: validate arguments, copy details as JSON and
@@ -115,9 +124,9 @@ pub fn record(_lua: &Lua, engine: &Rc<Engine>, method: &str, status: Status, id:
 /// The summary's `qa` block: assertions from the client (or plain engine), server and any roster
 /// clients merged, in deterministic order (simulated time, side, user id, recording order).
 pub fn summary(engine: &Rc<Engine>) -> Json {
-    let mut collected: Vec<Assertion> = {
+    let (mut collected, seed): (Vec<Assertion>, f64) = {
         let state = engine.state.borrow();
-        state.qa.assertions.clone()
+        (state.qa.assertions.clone(), state.qa.seed)
     };
     if let Some((_, server)) = engine.peer_server() {
         collected.extend(server.state.borrow().qa.assertions.iter().cloned());
@@ -149,6 +158,8 @@ pub fn summary(engine: &Rc<Engine>) -> Json {
     };
     json!({
         "schema": SCHEMA,
+        "engineVersion": env!("CARGO_PKG_VERSION"),
+        "seed": seed,
         "verdict": verdict,
         "total": total,
         "passed": passed,
@@ -156,6 +167,27 @@ pub fn summary(engine: &Rc<Engine>) -> Json {
         "unmeasured": unmeasured,
         "assertions": assertions,
     })
+}
+
+/// A fingerprint of the explicit `--snapshot` files, when any were given: SHA-256 over the
+/// concatenated SHA-256 digests of the files in argument order. `--rojo`/`--roots` projects have
+/// no fingerprint here (their file set is resolved by the mount, not by this layer).
+pub fn place_fingerprint(snapshots: &[String]) -> Option<Json> {
+    if snapshots.is_empty() {
+        return None;
+    }
+    let mut combined = Vec::with_capacity(snapshots.len() * 32);
+    for path in snapshots {
+        let bytes = std::fs::read(path).ok()?;
+        combined.extend_from_slice(&crate::lua::modules::sha256(&bytes));
+    }
+    let digest = crate::lua::modules::sha256(&combined);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(json!({
+        "source": "snapshots",
+        "count": snapshots.len(),
+        "sha256": hex,
+    }))
 }
 
 /// The compact QA fields echoed at the top level of a batch or batch-stream result.
@@ -409,5 +441,39 @@ fn userdata_json(engine: &Rc<Engine>, method: &str, what: &str, value: &LuaValue
         _ => Err(LuaError::runtime(format!(
             "{method}: {what} has a value type that cannot be recorded (supported: nil, booleans, finite numbers, UTF-8 strings, tables, Vector2/Vector3, Color3, UDim/UDim2, CFrame, enum items and Instances)"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn place_fingerprint_hashes_snapshot_files_deterministically() {
+        assert!(place_fingerprint(&[]).is_none());
+        let dir = std::env::temp_dir().join(format!(
+            "r-engine-qa-place-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("a.rbxlx");
+        let second = dir.join("b.rbxlx");
+        std::fs::write(&first, b"<roblox>one</roblox>").unwrap();
+        std::fs::write(&second, b"<roblox>two</roblox>").unwrap();
+        let paths = [first.to_string_lossy().into_owned(), second.to_string_lossy().into_owned()];
+        let one = place_fingerprint(&paths).unwrap();
+        assert_eq!(one["source"], "snapshots");
+        assert_eq!(one["count"], 2);
+        let digest = one["sha256"].as_str().unwrap();
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        assert_eq!(place_fingerprint(&paths).unwrap(), one);
+        // (order is the argument order; changing a byte changes the fingerprint)
+        let reversed = place_fingerprint(&[paths[1].clone(), paths[0].clone()]).unwrap();
+        assert_ne!(reversed["sha256"], one["sha256"]);
+        std::fs::write(&second, b"<roblox>changed</roblox>").unwrap();
+        assert_ne!(place_fingerprint(&paths).unwrap()["sha256"], one["sha256"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

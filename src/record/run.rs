@@ -1218,7 +1218,10 @@ fn run_in(emulator: &Emulator, args: &RecordArgs, host: &Host) -> Result<Done, S
 /// A run's summary once its frames ran; its status line counts from `started`.
 pub(crate) fn run_done(emulator: &Emulator, args: &RecordArgs, host: &Host, ran: Ran, started: std::time::Instant) -> Result<Done, String> {
     let engine = &emulator.engine;
-    let qa = crate::qa::summary(engine);
+    let mut qa = crate::qa::summary(engine);
+    if let Some(place) = crate::qa::place_fingerprint(&args.engine.snapshots) {
+        qa["place"] = place;
+    }
     let qa_note = crate::qa::line_note(&qa);
     let spooled = engine.state.borrow_mut().output.take_spool();
     let state = engine.state.borrow();

@@ -18,7 +18,10 @@
 > - Structured QA verdicts (`summary.qa`): `Context.Pass`, `Context.Fail`, `Context.Unmeasured` and
 >   `Context.Assert` record per-assertion statuses and evidence independently of engine `status`/`errors`;
 >   `r-engine run --qa-exit` returns code `3` unless the verdict is `pass`. Batch and batch-stream results
->   carry a compact `qa` block and the job code.
+>   carry a compact `qa` block and the job code. QA metadata records engine version, initial random seed,
+>   simulated time/frame and a content fingerprint of explicit `--snapshot` files.
+> - `r-engine run --batch-stream` is documented as the JSONL live-batch interface: one result line per job
+>   as soon as that job ends.
 > - `r-engine run --fast-forward`: skips idle frames of server play runs without physics, with the same
 >   clocks and Output as stepping every frame.
 > - `r-engine build --rojo <file.project.json> | --roots ... -o <out.rbxl|out.rbxlx>`: exports the mounted
@@ -168,6 +171,7 @@ r-engine run --harness Probe.luau --rojo default.project.json
 - **Humanoid movement:** `Humanoid:MoveTo` and character locomotion are simulated with `--physics on` (or `R_ENGINE_PHYSICS=1`); physics is off by default and without it the walk reports itself as unemulated.
 - **Luau cost:** `--profile work` (alias `--profile-luau`) records per-function/line instructions and priced work; `r-engine profile report <dir> --json` prints a compact report. `os.clock` stays the deterministic game clock; host CPU/wall measurements come from `--profile cpu`/`--profile time`.
 - **QA verdicts:** harnesses record `Context.Pass/Fail/Unmeasured/Assert`; `summary.qa.verdict` is separate from `status: "ok"`, and `--qa-exit` returns exit code `3` unless the verdict is `pass` (including no assertions). See [QA assertions and verdicts](docs/cli.md#qa-assertions-and-verdicts---qa-exit).
+- **Live batch progress:** `r-engine run --batch-stream` reads JSONL jobs on stdin and writes one result line per job as soon as that job ends (first result can arrive before later jobs finish); docs in [Batch streams](docs/cli.md#batch-streams-r-engine-run---batch-stream).
 
 <img src="docs/media/r-engine-run.webp" width="100%" alt="A Luau harness that creates a Part, tweens it, raycasts at it and changes an attribute, and the JSON r-engine run prints for it">
 
