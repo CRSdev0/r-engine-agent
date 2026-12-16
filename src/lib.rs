@@ -31,9 +31,11 @@ pub mod fetches;
 pub mod files;
 pub mod gui;
 pub mod hostcall;
+pub mod glb;
 pub mod images;
 pub mod inspect;
 pub mod instance;
+pub mod interact;
 pub mod launch;
 pub mod lua;
 #[cfg(feature = "cli")]
@@ -119,6 +121,8 @@ mod rojo_tests;
 mod unemulated_tests;
 #[cfg(test)]
 mod inspect_tests;
+#[cfg(test)]
+mod agent_tools_tests;
 #[cfg(test)]
 mod luau_profile_tests;
 #[cfg(test)]
@@ -1042,6 +1046,9 @@ pub struct State {
     pub scripts: scripts::Scripts,
     /// What the engine keeps of styles beside the style instances' own values: their lists' order (styles/mod.rs)
     pub(crate) styles: styles::Styles,
+    /// The TextBox that has input focus (`interact.rs` `Context.Click` / `Context.Type` / TextBox:CaptureFocus); one
+    /// engine-wide, as a client has one focused TextBox
+    pub focused_text_box: Option<InstanceId>,
 }
 
 /// The name of no property: what a lookup of a name the reflection database does not have is kept as.
@@ -1502,6 +1509,7 @@ impl Engine {
                 ancestry_signals: 0,
                 scripts: Default::default(),
                 styles: Default::default(),
+                focused_text_box: None,
             }),
             options,
             lua: RefCell::new(lua::LuaRefs::default()),

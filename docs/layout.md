@@ -44,6 +44,8 @@ src/
   record/              3D scene & timeline recorder (`r-engine record`)
   inspect.rs           Geometric diagnostic report (`r-engine run --inspect [--inspect-svg]`): GUI draw order, clips,
                        overlaps, issues, Workspace part projections, approximate SVG debug preview
+  interact.rs          Harness UI input (`Context.Click/Type/Key`), TextBox focus (`CaptureFocus` etc.) for play clients
+  glb.rs               `.glb` bounds/counts for `Context.GlbBounds` (MeshPart sizing/validation without another tool)
   animation/           AnimationTracks, Animator stepping, KeyframeSequence & CurveAnimation loaders
   meshes.rs            EditableMesh and FileMesh snapshot export
   profile.rs           Simulation profiler (plus microprofile.rs, luau_profile.rs)

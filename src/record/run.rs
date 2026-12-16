@@ -106,6 +106,9 @@ pub struct RecordArgs {
     pub inspect: Option<PathBuf>,
     /// `--inspect-svg <file.svg>` (`run` only): write the approximate geometry-only debug SVG from the same report
     pub inspect_svg: Option<PathBuf>,
+    /// `--save-out <file.rbxl|file.rbxlx>` (`run` only): export the place after the run (the project plus what the scripts
+    /// added or changed) as a place file (build.rs `save_snapshot`)
+    pub save_out: Option<PathBuf>,
 }
 
 impl RecordArgs {
@@ -723,6 +726,22 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
             return Err(format!("{flag} is a run option: a recording writes scene.rbxm and playback.json, not a diagnostic report"));
         }
     }
+    let save_out = value("--save-out").map(PathBuf::from);
+    if args.iter().any(|a| a == "--save-out") && save_out.is_none() {
+        return Err("--save-out needs a file path for the place file (.rbxl or .rbxlx)".into());
+    }
+    if let Some(path) = &save_out {
+        if path.as_os_str().is_empty() || path == std::path::Path::new("-") {
+            return Err("--save-out needs a file path (the run's summary is printed on stdout as JSON)".into());
+        }
+        if record {
+            return Err("--save-out is a run option: a recording writes scene.rbxm and playback.json, not a place file".into());
+        }
+        crate::build::format_for(path)?;
+        if loopback {
+            return Err("--save-out is not supported in loopback runs: run with --run-context server or client".into());
+        }
+    }
     let (record_server, record_client) = match value("--record-side").as_deref() {
         None | Some("client") => (false, None),
         Some(side) if !(loopback && record) && (side == "server" || side.starts_with("client:")) => return Err("--record-side is a loopback recording's (record --run-context loopback)".into()),
@@ -787,7 +806,7 @@ pub fn parse(args: &[String], record: bool) -> Result<RecordArgs, String> {
         .map(|text| text.parse::<usize>().ok().filter(|&n| n > 0).ok_or("--max-output-bytes: not a positive byte count"))
         .transpose()?;
     let timing_check = record && (args.iter().any(|arg| arg == "--timing-check") || crate::env_track::var(crate::env_track::Key::R_ENGINE_TIMING_CHECK).as_deref() == Some("1"));
-    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward, inspect, inspect_svg })
+    Ok(RecordArgs { engine, harness, harness_text: None, out, seconds, fps, context, model_assets, animations, frame_times, script_timeout, script_timeouts, max_wall_seconds, max_output_bytes, timing_check, clock_probe: None, latency, record_server, record_client, receive_buffer, boot_scripts, fast_forward, inspect, inspect_svg, save_out })
 }
 
 /// The exit code of a run whose status is `error` (its harness or a frame failed), with its summary printed and
@@ -1201,6 +1220,13 @@ pub(crate) fn run_done(emulator: &Emulator, args: &RecordArgs, host: &Host, ran:
     drop(state);
     if args.inspect.is_some() || args.inspect_svg.is_some() {
         summary["inspect"] = crate::inspect::write(engine, args.inspect.as_deref(), args.inspect_svg.as_deref())?;
+    }
+    if let Some(out) = &args.save_out {
+        // (the engine's own starting tree: its services, Camera, local player; the snapshot keeps what the mount and the
+        // run added or changed, without the harness fixture folder)
+        let baseline = crate::build::baseline(&engine.options)?;
+        let mut warnings = Vec::new();
+        summary["saveOut"] = crate::build::save_snapshot(engine, &baseline, out, true, &mut warnings)?;
     }
     let output = spooled.map(|spool| spool.finish()).transpose()?;
     Ok(Done { summary, line, checkpoint: ran.checkpoint, split: ran.split, framed: ran.framed, code: ran.code, unpreparable: ran.unchecked.clone(), output })
@@ -2627,6 +2653,31 @@ fn context_table(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Rc<Checkpoint>, sp
     if let Ok(LuaValue::Function(set_join_data)) = lua.named_registry_value::<LuaValue>(crate::lua::stubs::SET_JOIN_DATA) {
         context.set("SetJoinData", set_join_data)?;
     }
+    // Context.Click(x, y), Context.Type(text), Context.Key(name), Context.GlbBounds(path): the harness input helpers
+    // (interact.rs) and local .glb bounds (glb.rs), for a play client without RobloxScript VirtualInputManager calls
+    let e = engine.clone();
+    context.set(
+        "Click",
+        crate::lua::lua_fn(lua, move |lua, (x, y): (f64, f64)| match crate::interact::click(lua, &e, x, y)? {
+            Some(id) => crate::lua::instance_value(lua, &e, id),
+            None => Ok(LuaValue::Nil),
+        })?,
+    )?;
+    let e = engine.clone();
+    context.set(
+        "Type",
+        crate::lua::lua_fn(lua, move |lua, text: LuaString| crate::interact::type_text(lua, &e, &text))?,
+    )?;
+    let e = engine.clone();
+    context.set(
+        "Key",
+        crate::lua::lua_fn(lua, move |lua, name: String| crate::interact::key(lua, &e, &name))?,
+    )?;
+    let e = engine.clone();
+    context.set(
+        "GlbBounds",
+        crate::lua::lua_fn(lua, move |lua, path: String| crate::interact::glb_bounds(lua, &e, &path))?,
+    )?;
     // Context.OnRequest(Handler?): a server run's harness answers the requests its scripts make of Roblox's services (data stores,
     // memory stores, MessagingService, TeleportService). Handler(Request) is called as each is made, on the thread that makes it; the
     // time it takes (it may yield) is the request's, and a string it returns is the error the request fails with (lua/server.luau)

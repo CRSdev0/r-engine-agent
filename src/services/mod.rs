@@ -3110,6 +3110,8 @@ pub fn install_gui_behaviors(engine: &Rc<Engine>) {
             Ok(())
         }));
     }
+    // TextBox focus and UserInputService:GetFocusedTextBox for the harness input layer (interact.rs)
+    crate::interact::install(engine, &mut behaviors);
     drop(behaviors);
     engine.clear_member_cache();
 }

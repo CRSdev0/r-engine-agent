@@ -728,6 +728,47 @@ pub(crate) fn draw_order(engine: &Engine) -> Vec<DrawObject> {
         .collect()
 }
 
+/// The displayed GuiObjects at screen point (x, y) (layout screen pixels, topbar inset included), topmost first, across
+/// every displayed LayerCollector, as the current layout has it (objects made since the last frame included). The
+/// harness-input helper (`interact.rs` `Context.Click`) reads it.
+pub(crate) fn screen_objects_at(engine: &Engine, x: f64, y: f64) -> Vec<InstanceId> {
+    let Some(ids) = ids(engine) else { return Vec::new() };
+    let roots = displayed_roots(engine, &engine.state.borrow(), &ids);
+    if engine.options.server() {
+        crate::gui::wake(engine);
+        for &root in &roots {
+            super::layout::ensure_uncharged(engine, root);
+        }
+    }
+    super::layout::update_all(engine);
+    let mut order: Vec<Entry> = Vec::new();
+    {
+        let layout_guard = engine.layout().borrow();
+        let Some(layout) = layout_guard.as_ref() else { return Vec::new() };
+        let state = engine.state.borrow();
+        if ids.BillboardGui.is_some() {
+            for place in world::places(engine, &state, layout, &ids, &roots) {
+                collect_root(engine, &state, layout, &ids, place.root, Some(&place), &mut order);
+            }
+        }
+    }
+    {
+        let screen = screen_order(engine, &ids);
+        order.extend(screen.iter().cloned());
+    }
+    let state = engine.state.borrow();
+    let layout_guard = engine.layout().borrow();
+    let Some(layout) = layout_guard.as_ref() else { return Vec::new() };
+    order
+        .iter()
+        .rev()
+        .filter(|entry| {
+            point_in_rect(entry, x, y).is_some_and(|(lx, ly)| in_corners(&entry.rect, &corners(&state, layout, &ids, entry.id, entry.rect[2], entry.rect[3]), lx, ly))
+        })
+        .map(|entry| entry.id)
+        .collect()
+}
+
 /// GetGuiObjectsAtPosition: the GuiObjects at the point (x, y) that `holder` (a BasePlayerGui or LayerCollector) holds or is the
 /// LayerCollector of, topmost first
 pub fn objects_at(engine: &Engine, holder: InstanceId, x: f64, y: f64) -> Vec<InstanceId> {

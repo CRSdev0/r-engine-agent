@@ -8,7 +8,7 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -38,7 +38,7 @@ engine project options: --rojo <file.project.json> [--rojo-at Service/Name], --r
                         --assets <prefix>,..., --repo, --offline, --verbose";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
+pub(crate) enum Format {
     Binary,
     Xml,
 }
@@ -49,6 +49,18 @@ impl Format {
             Format::Binary => "rbxl",
             Format::Xml => "rbxlx",
         }
+    }
+}
+
+/// The place format an output path names, by its extension (.rbxl binary, .rbxlx XML).
+pub(crate) fn format_for(out: &std::path::Path) -> Result<Format, String> {
+    let lower = out.to_string_lossy().to_ascii_lowercase();
+    if lower.ends_with(".rbxl") {
+        Ok(Format::Binary)
+    } else if lower.ends_with(".rbxlx") {
+        Ok(Format::Xml)
+    } else {
+        Err(format!("output {} must end in .rbxl (binary place) or .rbxlx (XML place)", out.display()))
     }
 }
 
@@ -102,20 +114,13 @@ fn parse(args: &[String]) -> Result<Option<BuildArgs>, String> {
     let Some(out) = out else {
         return Err(format!("no output path: pass -o <out.rbxl|out.rbxlx> (or --out)\n{USAGE}"));
     };
-    let lower = out.to_string_lossy().to_ascii_lowercase();
-    let format = if lower.ends_with(".rbxl") {
-        Format::Binary
-    } else if lower.ends_with(".rbxlx") {
-        Format::Xml
-    } else {
-        return Err(format!("output {} must end in .rbxl (binary place) or .rbxlx (XML place)", out.display()));
-    };
+    let format = format_for(&out)?;
     Ok(Some(BuildArgs { out, format, engine, assets_at, assets }))
 }
 
 /// What the engine creates before any project is mounted: its serials, stored properties, attributes and tags. The build
 /// exports only what the mount added or changed relative to this.
-struct Baseline {
+pub(crate) struct Baseline {
     nodes: HashMap<u32, BaselineNode>,
 }
 
@@ -156,7 +161,7 @@ fn instance_from(engine: Options) -> Result<(Lua, Rc<Engine>), String> {
     Ok((lua, engine))
 }
 
-fn baseline(options: &Options) -> Result<Baseline, String> {
+pub(crate) fn baseline(options: &Options) -> Result<Baseline, String> {
     let (lua, engine) = instance_from(options.clone())?;
     let captured = Baseline::capture(&engine);
     drop(lua);
@@ -292,6 +297,7 @@ fn prop_changed(state: &crate::State, id: InstanceId, baseline: &BaselineNode, p
 struct Exporter<'a> {
     engine: &'a Rc<Engine>,
     baseline: &'a Baseline,
+    skip: FxHashSet<InstanceId>,
     included: FxHashMap<InstanceId, bool>,
     plans: HashMap<crate::ClassId, Rc<Vec<Prop>>>,
     refs: FxHashMap<InstanceId, dom::Ref>,
@@ -313,6 +319,9 @@ impl<'a> Exporter<'a> {
     }
 
     fn is_included(&mut self, id: InstanceId) -> bool {
+        if self.skip.contains(&id) {
+            return false;
+        }
         if let Some(&found) = self.included.get(&id) {
             return found;
         }
@@ -474,14 +483,25 @@ impl<'a> Exporter<'a> {
 }
 
 /// The place's WeakDom: its top-level services/instances and every project-created or project-changed instance below them.
-/// Returns the DOM, the serialized root refs, the instance count and the mount's warnings.
-fn export_place(engine: &Rc<Engine>, baseline: &Baseline, warnings: &mut Vec<String>) -> Result<(WeakDom, Vec<dom::Ref>, usize, usize), String> {
+/// Returns the DOM, the serialized root refs, the instance count and the mount's warnings. With `skip_harness`, the run's
+/// harness fixture folder (`ReplicatedStorage.RInterfaceFixtures`) is left out.
+fn export_place(engine: &Rc<Engine>, baseline: &Baseline, warnings: &mut Vec<String>, skip_harness: bool) -> Result<(WeakDom, Vec<dom::Ref>, usize, usize), String> {
     let game = engine.world().game;
+    let skip: FxHashSet<InstanceId> = if skip_harness {
+        let state = engine.state.borrow();
+        crate::services::find_service(engine, game, "ReplicatedStorage")
+            .and_then(|storage| state.dom.find_child(storage, b"RInterfaceFixtures"))
+            .into_iter()
+            .collect()
+    } else {
+        FxHashSet::default()
+    };
     materialize_lazy(engine, game);
     let game_children: Vec<InstanceId> = engine.state.borrow().dom.at(game).children.to_vec();
     let mut exporter = Exporter {
         engine,
         baseline,
+        skip,
         included: FxHashMap::default(),
         plans: HashMap::new(),
         refs: FxHashMap::default(),
@@ -558,7 +578,7 @@ pub fn build(args: &[String]) -> Result<Json, String> {
         Err(error) => return Err(error),
     };
     let mut warnings: Vec<String> = emulator.output().into_iter().filter(|line| line.kind == "warn" || line.kind == "error").map(|line| line.message).collect();
-    let (dom, roots, instances, services) = export_place(&emulator.engine, &baseline, &mut warnings)?;
+    let (dom, roots, instances, services) = export_place(&emulator.engine, &baseline, &mut warnings, false)?;
     let bytes = serialize(&dom, &roots, parsed.format)?;
     drop(emulator);
 
@@ -571,6 +591,28 @@ pub fn build(args: &[String]) -> Result<Json, String> {
         "status": "ok",
         "out": out.to_string_lossy(),
         "format": parsed.format.name(),
+        "bytes": bytes.len(),
+        "instances": instances,
+        "services": services,
+        "warnings": warnings,
+    }))
+}
+
+/// Writes `engine`'s current place to `out` (.rbxl or .rbxlx), relative to `baseline`: the instances the project or
+/// scripts added or changed. `skip_harness` leaves the run's harness fixture folder out. Returns the summary fields
+/// (`out`, `format`, `bytes`, `instances`, `services`, `warnings`).
+pub(crate) fn save_snapshot(engine: &Rc<Engine>, baseline: &Baseline, out: &Path, skip_harness: bool, warnings: &mut Vec<String>) -> Result<Json, String> {
+    let format = format_for(out)?;
+    let (dom, roots, instances, services) = export_place(engine, baseline, warnings, skip_harness)?;
+    let bytes = serialize(&dom, &roots, format)?;
+    let out = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+    if let Some(parent) = out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    crate::files::write_atomic(&out, &bytes).map_err(|error| format!("{}: {error}", out.display()))?;
+    Ok(json!({
+        "out": out.to_string_lossy().into_owned(),
+        "format": format.name(),
         "bytes": bytes.len(),
         "instances": instances,
         "services": services,

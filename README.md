@@ -18,6 +18,11 @@
 >   before the harness starts.
 > - `r-engine profile report <dir> --json [--top N] [--out <file|->]`: compact deterministic JSON profile
 >   summary for agents.
+> - `r-engine run --save-out <out.rbxl|out.rbxlx>`: saves the place after the run (project plus script-created or
+>   changed instances), without the engine's starting scaffolding or harness fixture.
+> - Harness UI input (`Context.Click`, `Context.Type`, `Context.Key`) with TextBox focus methods
+>   (`CaptureFocus`, `ReleaseFocus`, `IsFocused`, `UserInputService:GetFocusedTextBox`), and `Context.GlbBounds(path)`
+>   for local `.glb` bounds/counts.
 > - Release ZIP timestamps use real dates (`--date`, `SOURCE_DATE_EPOCH`, or the commit date).
 > - Cleaned repository layout and documentation for the above.
 > - Release pipeline fixed and a rolling prebuilt `canary` release (Linux x86_64, Windows x86_64, macOS arm64)
